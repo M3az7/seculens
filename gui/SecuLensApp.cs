@@ -19,8 +19,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("SecuLens")]
 [assembly: AssemblyProduct("SecuLens")]
 [assembly: AssemblyCopyright("(c) 2026 SecuLens")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
 
 namespace SecuLens
 {
@@ -288,6 +288,8 @@ namespace SecuLens
         string htmlPath, tempScript, logFile;
         FileStream logStream; StreamReader logReader; Timer poll; string partial = "";
         Process proc;
+        readonly System.Collections.Generic.List<string> output = new System.Collections.Generic.List<string>(); DateTime started; string failure = "";
+        static string ErrorLog { get { return Path.Combine(Path.GetDirectoryName(Theme.SettingsFile), "last-error.log"); } }
 
         [DllImport("user32.dll")] static extern bool ReleaseCapture();
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, int wp, int lp);
@@ -599,7 +601,17 @@ namespace SecuLens
             if (score < 0)
             {
                 Text1(s.T("The scan could not finish", "تعذّر إكمال الفحص"), 120, 18f, FontStyle.Bold, Theme.Text, 36);
-                Text1(s.T("Please run the app again and approve the administrator prompt.", "أعد تشغيل التطبيق ووافق على نافذة صلاحيات المدير."), 164, 10f, FontStyle.Regular, Theme.Muted, 48);
+                Text1(output.Count > 0 ? s.T("The scan started but stopped because of an error.", "بدأ الفحص ثم توقف بسبب خطأ.") : s.T("Please run the app again and approve the administrator prompt.", "أعد تشغيل التطبيق ووافق على نافذة صلاحيات المدير."), 164, 10f, FontStyle.Regular, Theme.Muted, 48);
+                if (failure.Length > 0)
+                {
+                    body.Controls.Add(new Label { Text = s.T("Error: ", "الخطأ: ") + s.Num(failure), UseMnemonic = false, Font = Theme.F(9.5f), ForeColor = Theme.Ink(Theme.Red), Location = new Point(Pad, 306), Size = new Size(W - Pad * 2, 84), TextAlign = ContentAlignment.TopCenter, RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No });
+                    if (File.Exists(ErrorLog))
+                    {
+                        var log = new FlatButton { Primary = false, Text = s.T("Open error log", "فتح سجل الخطأ"), Location = new Point(Pad, 400), Size = new Size(W - Pad * 2, 42) };
+                        log.Click += delegate { try { Process.Start("notepad.exe", "\"" + ErrorLog + "\""); } catch { } };
+                        body.Controls.Add(log);
+                    }
+                }
                 var retry = new FlatButton { Text = s.T("Try again", "إعادة المحاولة"), Location = new Point(Pad, 240), Size = new Size(W - Pad * 2, 48) };
                 retry.Click += delegate { stage = Stage.Welcome; Render(); };
                 body.Controls.Add(retry);
@@ -715,7 +727,7 @@ namespace SecuLens
         // ---------------- scan process
         void StartScan()
         {
-            stage = Stage.Scanning; done = 0; analysed = 0; phase = 0; current = s.T("Preparing...", "جارٍ التحضير..."); score = -1; htmlPath = null; jsonPath = null; report = null; dashPage = "overview";
+            stage = Stage.Scanning; done = 0; analysed = 0; phase = 0; current = s.T("Preparing...", "جارٍ التحضير..."); score = -1; htmlPath = null; jsonPath = null; report = null; dashPage = "overview"; output.Clear(); failure = ""; started = DateTime.Now;
             Render();
             try
             {
@@ -751,11 +763,12 @@ namespace SecuLens
                     "صلاحيات المدير مطلوبة لقراءة إعدادات الأمان في هذا الجهاز."), "SecuLens", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            catch { OnDone(); }
+            catch (Exception ex) { output.Add(ex.Message); OnDone(); }
         }
 
         void OnLine(string line)
         {
+            output.Add(line);
             string t = line.Trim(); Match m;
             if (t.StartsWith("[..]")) { done++; current = t.Substring(4).Trim(); UpdateScanUi(); }
             else if (t.StartsWith("[>>]")) { phase = 1; analysed++; current = s.T("Analysing: ", "تحليل: ") + s.D(t.Substring(4).Replace("Investigating:", "").Replace("|", " / ").Trim()); UpdateScanUi(); }
@@ -786,7 +799,32 @@ namespace SecuLens
         {
             if (partial.Length > 0) { OnLine(partial); partial = ""; }
             proc = null; CleanupTemp();
+            if (score < 0) LogFailure();
+            if (score < 0 || jsonPath == null) FindSaved();
             stage = Stage.Result; Render();
+        }
+
+        /// <summary>The scan ended without a result line: keep the real error.</summary>
+        void LogFailure()
+        {
+            var lines = output.Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+            int at = lines.FindIndex(x => Regex.IsMatch(x, @"^At (line:|[A-Za-z]:\\)"));
+            failure = at > 0 ? lines[at - 1] : lines.LastOrDefault(x => !x.StartsWith("[")) ?? s.T("The scan stopped without a message.", "توقف الفحص دون رسالة.");
+            if (failure.Length > 220) failure = failure.Substring(0, 220) + "...";
+            try { Directory.CreateDirectory(Path.GetDirectoryName(ErrorLog)); File.WriteAllLines(ErrorLog, new[] { "SecuLens " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3) + "  " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") }.Concat(output)); } catch { }
+        }
+
+        /// <summary>Shows the results of this scan when they were saved but the output did not say so.</summary>
+        void FindSaved()
+        {
+            try
+            {
+                var saved = new DirectoryInfo(outputDir).GetFiles("SecuLens-Report-" + Environment.MachineName + "-*.json").Where(f => f.LastWriteTime >= started).OrderByDescending(f => f.LastWriteTime).FirstOrDefault();
+                if (saved == null) return;
+                var r = Report.Load(saved.FullName); if (r.Summary == null || r.Findings.Count == 0) return;
+                report = r; jsonPath = saved.FullName; score = r.Score; rating = r.Rating; nFail = r.Fail; nWarn = r.Warn; nPass = r.Pass;
+            }
+            catch { }
         }
 
         void CleanupTemp()

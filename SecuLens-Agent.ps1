@@ -29,7 +29,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.1.0'
+$AgentVersion = '1.1.1'
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 
@@ -2291,14 +2291,14 @@ function Get-IssueCard($f) {
     $left = ''; $right = ''
     if ($f.rootCause) { $left += "<h5>Root cause</h5><p>$(HtmlEnc $f.rootCause)</p>" }
     if ($f.why) { $left += "<h5>Why it matters</h5><p>$(HtmlEnc $f.why)</p>" }
-    if (@($f.evidence | Where-Object { $_ }).Count) { $left += "<h5>Evidence</h5><ul>" + ((@($f.evidence) | ForEach-Object { "<li>$(HtmlEnc $_)</li>" }) -join '') + "</ul>" }
+    if (@($f.evidence | Where-Object { $_ }).Count) { $left += "<h5>Evidence</h5><ul>" + ((@($f.evidence | Where-Object { $_ }) | ForEach-Object { "<li>$(HtmlEnc $_)</li>" }) -join '') + "</ul>" }
     $steps = @($f.steps | Where-Object { $_ }); if (-not $steps.Count -and $f.recommendation) { $steps = @($f.recommendation) }
     if ($steps.Count) { $right += "<h5>How to fix</h5><ol>" + (($steps | ForEach-Object { "<li>$(HtmlEnc $_)</li>" }) -join '') + "</ol>" }
     if ($f.verify) { $right += "<h5>Verify</h5>" + $(if ($f.verify -match '^(Run this check|Restore a test|Event ID|File >|Settings >|msinfo32 >)') { "<p>$(HtmlEnc $f.verify)</p>" } else { "<code>$(HtmlEnc $f.verify)</code>" }) }
     $cols = $(if ($right) { "<div class='fix'>$right</div>" }) + $(if ($left) { "<div>$left</div>" })
     $foot = @()
-    if (@($f.controls.ncaEcc | Where-Object { $_ }).Count) { $foot += "NCA ECC $(@($f.controls.ncaEcc) -join ', ')" }
-    if (@($f.controls.cis | Where-Object { $_ }).Count) { $foot += "CIS v8 $(@($f.controls.cis) -join ', ')" }
+    if (@($f.controls.ncaEcc | Where-Object { $_ }).Count) { $foot += "NCA ECC $(@($f.controls.ncaEcc | Where-Object { $_ }) -join ', ')" }
+    if (@($f.controls.cis | Where-Object { $_ }).Count) { $foot += "CIS v8 $(@($f.controls.cis | Where-Object { $_ }) -join ', ')" }
     if ($f.reference) { $foot += HtmlEnc $f.reference }
     "<article id='$($ids[$f.check])' class='$($tone[$f.status])'><div class='top'><h4>$(HtmlEnc $f.check)</h4><span class='pill $($tone[$f.status])'>$($f.status)</span><span class='cat'>$(HtmlEnc $f.category)</span></div>" +
     "<p class='det'>$(HtmlEnc $f.detail)</p><div class='cols'>$cols</div>" + $(if ($foot) { "<footer>$($foot -join ' &middot; ')</footer>" }) + "</article>"
@@ -2312,7 +2312,7 @@ $rest = @($Findings | Where-Object { $_.status -in 'Pass','Info','Error' })
 $passHtml = ($rest | Group-Object category | ForEach-Object {
     "<tbody><tr class='cat'><th colspan='3'>$(HtmlEnc $_.Name)</th></tr>" + (($_.Group | ForEach-Object {
         "<tr><td><span class='dot $($tone[$_.status])'></span>$($_.status)</td><td>$(HtmlEnc $_.check)</td><td>$(HtmlEnc $_.detail)" +
-        $(if (@($_.evidence | Where-Object { $_ }).Count) { "<small>" + ((@($_.evidence) | ForEach-Object { HtmlEnc $_ }) -join '<br>') + "</small>" }) + "</td></tr>" }) -join '') + "</tbody>"
+        $(if (@($_.evidence | Where-Object { $_ }).Count) { "<small>" + ((@($_.evidence | Where-Object { $_ }) | ForEach-Object { HtmlEnc $_ }) -join '<br>') + "</small>" }) + "</td></tr>" }) -join '') + "</tbody>"
 }) -join "`n"
 
 $sysHtml = ($SystemInfo.GetEnumerator() | ForEach-Object {
@@ -2321,7 +2321,7 @@ $sysHtml = ($SystemInfo.GetEnumerator() | ForEach-Object {
     "<div><dt>$(HtmlEnc ($k.Substring(0, 1).ToUpperInvariant() + $k.Substring(1)))</dt><dd>$(HtmlEnc $v)</dd></div>" }) -join ''
 
 $ctlHtml = foreach ($k in 'ncaEcc','cis') {
-    $cs = @($Compliance[$k].controls); $ok = @($cs | Where-Object { $_.status -eq 'compliant' }).Count; $part = @($cs | Where-Object { $_.status -eq 'partial' }).Count
+    $cs = @($Compliance[$k].controls | Where-Object { $_ }); $ok = @($cs | Where-Object { $_.status -eq 'compliant' }).Count; $part = @($cs | Where-Object { $_.status -eq 'partial' }).Count
     $chips = ($cs | ForEach-Object {
         $c = switch ($_.status) { 'compliant' { 'ok' } 'partial' { 'warn' } default { 'bad' } }
         "<span class='$c' title='$($_.pass) pass / $($_.warning) warning / $($_.fail) fail'><b>$($_.id)</b>$($_.percent)%</span>" }) -join ''
@@ -2335,7 +2335,7 @@ if ($script:Comparison) {
     $cp = $script:Comparison; $d = [int]$cp.scoreDelta
     $dTone = if ($d -gt 0) { 'ok' } elseif ($d -lt 0) { 'bad' } else { 'info' }; $dTxt = if ($d -gt 0) { "+$d" } else { "$d" }
     $cmpStat = "<div class='$dTone'><b>$dTxt</b><span>Since last scan</span></div>"
-    $h = @($cp.history); $svg = ''
+    $h = @($cp.history | Where-Object { $_ }); $svg = ''
     if ($h.Count -ge 2) {   # score trend
         $pts = @(); $marks = ''
         for ($i = 0; $i -lt $h.Count; $i++) {
@@ -2353,7 +2353,7 @@ if ($script:Comparison) {
     $notes = @()
     if ($cp.methodChanged) { $notes += 'The compliance calculation changed since the earlier scan, so compliance percentages are not compared.' }
     if ($cp.adminMismatch) { $notes += 'One of the two scans ran without administrator rights, so some differences may come from limited access.' }
-    if (@($cp.newChecks | Where-Object { $_ }).Count) { $notes += "Checks that did not exist in the earlier version: $(HtmlEnc (@($cp.newChecks) -join ', '))" }
+    if (@($cp.newChecks | Where-Object { $_ }).Count) { $notes += "Checks that did not exist in the earlier version: $(HtmlEnc (@($cp.newChecks | Where-Object { $_ }) -join ', '))" }
     $cmpHtml = "<section><h2>Changes since the last scan</h2><div class='card cmp'><div><small>Compared with $(([datetime]$cp.baseline.generated).ToString('yyyy-MM-dd HH:mm'))</small><b class='$dTone'>$dTxt</b><small>Score $($cp.baseline.score) &rarr; $Score</small></div>$svg</div>" +
         "<div class='lists'>$($lists -join '')</div>" + (($notes | ForEach-Object { "<p class='note'>$_</p>" }) -join '') + "</section>"
 }
@@ -2480,7 +2480,7 @@ $html = @"
 <header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><rect x="3" y="3" width="94" height="94" rx="20" fill="#0c0c0e"/><circle cx="45" cy="45" r="22" fill="none" stroke="#fff" stroke-width="8"/><path d="M62 62 80 80" stroke="#2dd4bf" stroke-width="10" stroke-linecap="round"/></svg>
 <div><b>SecuLens</b><span>Endpoint security report</span></div><p><b>$(HtmlEnc $env:COMPUTERNAME)</b><span>$(HtmlEnc "$($SystemInfo.osName) $($SystemInfo.displayVersion)")</span><span>$(Get-Date -Format 'yyyy-MM-dd HH:mm')</span></p></header>
 <section class="hero"><div class="gauge $rTone"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="52"/><circle cx="60" cy="60" r="52" class="on" stroke-dasharray="$dash 327"/></svg><div><b>$Score</b><span>out of 100</span></div><em>$Rating</em></div>
-<div class="sum"><h1>$headline</h1><p>The scan ran $(@($Findings).Count) checks. Start with the priorities below, then work through the issues in order.</p>
+<div class="sum"><h1>$headline</h1><p>The scan ran $($Findings.Count) checks. Start with the priorities below, then work through the issues in order.</p>
 <div class="stats"><div class="bad"><b>$($Summary.fail)</b><span>Failed</span></div><div class="warn"><b>$($Summary.warning)</b><span>Warnings</span></div><div class="ok"><b>$($Summary.pass)</b><span>Passed</span></div>$cmpStat</div></div>
 <div class="meters"><h3>Compliance</h3>$(Get-Bar 'NCA ECC' $Compliance.ncaEcc.percent)$(Get-Bar 'CIS Controls v8' $Compliance.cis.percent)<small>Indicative</small></div></section>
 $(if ($prioHtml) { "<section><h2>Start here</h2><ol class='prio'>$prioHtml</ol></section>" })

@@ -14,7 +14,7 @@ Security health check for Windows 10 and 11, with an English and Arabic interfac
 - Exports the report to PDF (uses the installed Microsoft Edge or Google Chrome, offline).
 - Saves an HTML and a JSON report in `Documents\SecuLens Reports`.
 
-The scan is read-only: it changes no Windows settings and installs nothing. Reports stay on the computer. The app only remembers the chosen theme, in `%LOCALAPPDATA%\SecuLens\settings.txt`.
+The scan is read-only: it changes no Windows settings and installs nothing. Reports stay on the computer. The app only remembers the chosen theme, in `%LOCALAPPDATA%\SecuLens\settings.txt`, and keeps `last-error.log` there if a scan fails.
 
 If the administrator prompt is approved with another account, browsers, folders and personal settings are still checked for the signed-in user.
 

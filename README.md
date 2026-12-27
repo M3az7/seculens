@@ -112,7 +112,7 @@ Only scan devices that you own or are authorized to check.
 
 ## بالعربية
 
-**SecuLens** يفحص أمان أجهزة Windows 10 و11، ويعطي الجهاز درجة من 100، ويشرح طريقة حل كل مشكلة. الفحص للقراءة فقط، والنتائج تبقى على جهازك.
+يفحص برنامج **SecuLens** أمان أجهزة Windows 10 و11، ويعطي الجهاز درجة من 100، ويشرح طريقة حل كل مشكلة. الفحص للقراءة فقط، والنتائج تبقى على جهازك.
 
 <div align="center">
 <img src="docs/images/overview-ar-dark.png" width="820" alt="لوحة المعلومات بالعربية">

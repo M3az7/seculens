@@ -626,6 +626,22 @@ namespace SecuLens
         }
 
         // ---- software page
+        static int sortCol; static bool sortDown;   // kept while the app is open
+
+        /// <summary>Compares numbers inside texts by value, so that version 9 comes before version 10.</summary>
+        internal static int Natural(string a, string b)
+        {
+            var x = System.Text.RegularExpressions.Regex.Matches(a ?? "", @"[0-9]+|[^0-9]+"); var y = System.Text.RegularExpressions.Regex.Matches(b ?? "", @"[0-9]+|[^0-9]+");
+            for (int i = 0; i < x.Count && i < y.Count; i++)
+            {
+                string p = x[i].Value, q = y[i].Value; int c;
+                if (p[0] >= '0' && p[0] <= '9' && q[0] >= '0' && q[0] <= '9') { p = p.TrimStart('0'); q = q.TrimStart('0'); c = p.Length != q.Length ? p.Length.CompareTo(q.Length) : string.CompareOrdinal(p, q); }
+                else c = string.Compare(p, q, StringComparison.CurrentCultureIgnoreCase);
+                if (c != 0) return c;
+            }
+            return x.Count.CompareTo(y.Count);
+        }
+
         void SoftwarePage(int w, ref int y)
         {
             var sub = PageTitle(s.T("Installed software", "البرامج المثبتة"), "", w, ref y);
@@ -638,13 +654,13 @@ namespace SecuLens
             // own header row: the native one stays white in the dark theme
             var cols = new[] { w * 42 / 100, w * 16 / 100, w * 24 / 100, w * 15 / 100 };
             var names = new[] { s.T("Name", "الاسم"), s.T("Version", "الإصدار"), s.T("Publisher", "الناشر"), s.T("Status", "الحالة") };
-            var head = new Panel { Location = new Point(24, y), Size = new Size(w, 30), BackColor = Theme.Surface2 };
+            var head = new Panel { Location = new Point(24, y), Size = new Size(w, 30), BackColor = Theme.Surface2, Cursor = Cursors.Hand };
             head.Paint += (o, e) =>
             {
                 int x = 0;
                 for (int i = 0; i < cols.Length; i++)
                 {
-                    using (var f = Theme.F(9f, FontStyle.Bold)) TextRenderer.DrawText(e.Graphics, names[i], f, new Rectangle(s.Ar ? w - x - cols[i] + 4 : x + 4, 0, cols[i] - 8, 30), Theme.Text,
+                    using (var f = Theme.F(9f, FontStyle.Bold)) TextRenderer.DrawText(e.Graphics, names[i] + (i == sortCol ? (sortDown ? "  \u25BC" : "  \u25B2") : ""), f, new Rectangle(s.Ar ? w - x - cols[i] + 4 : x + 4, 0, cols[i] - 8, 30), Theme.Text,
                         TextFormatFlags.VerticalCenter | (s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left));
                     x += cols[i];
                 }
@@ -670,10 +686,26 @@ namespace SecuLens
             {
                 string q = search.Box.Text.Trim(), keep = lv.SelectedItems.Count == 1 ? (string)lv.SelectedItems[0].Name : null; int top = lv.TopItem != null ? lv.TopItem.Index : 0;
                 lv.BeginUpdate(); lv.Items.Clear();
-                foreach (var sw in r.Software)
+                var rows = r.Software.Where(sw => Match(string.Join("\n", sw), q)).Select(sw => Tuple.Create(sw, here ? Uninstaller.Find(live, sw[0], sw[1]) : null)).ToList();
+                Func<InstalledApp, int> rank = a => a == null ? 2 : a.Protected ? 1 : 0;   // status: removable, protected, not installed
+                Comparison<Tuple<string[], InstalledApp>> by = (a, b) =>
                 {
-                    if (!Match(string.Join("\n", sw), q)) continue;
-                    var app = here ? Uninstaller.Find(live, sw[0], sw[1]) : null;
+                    int c;
+                    if (sortCol == 3) c = rank(a.Item2).CompareTo(rank(b.Item2));
+                    else
+                    {
+                        string p = (a.Item1[sortCol] ?? "").Trim(), o = (b.Item1[sortCol] ?? "").Trim();
+                        if ((p.Length == 0) != (o.Length == 0)) return p.Length == 0 ? 1 : -1;   // empty values stay last
+                        c = Natural(p, o);
+                    }
+                    if (sortDown) c = -c;
+                    if (c == 0) c = Natural(a.Item1[0], b.Item1[0]);
+                    return c != 0 ? c : Natural(a.Item1[1], b.Item1[1]);
+                };
+                rows.Sort(by);
+                foreach (var row in rows)
+                {
+                    var sw = row.Item1; var app = row.Item2;
                     var it = new ListViewItem(sw.Select(x => s.Num(x)).ToArray()) { Tag = app, Name = sw[0] + "|" + sw[1], UseItemStyleForSubItems = false };
                     string st = !here ? "" : app == null ? s.T("Not installed", "غير مثبت") : app.Protected ? s.T("Protected", "محمي") : s.T("Can be removed", "قابل للإزالة");
                     it.SubItems.Add(st); foreach (ListViewItem.ListViewSubItem c in it.SubItems) { c.ForeColor = here && app == null ? Theme.Muted : Theme.Text; c.BackColor = Theme.Surface; }
@@ -687,6 +719,12 @@ namespace SecuLens
             };
             lv.SelectedIndexChanged += delegate { if (lv.SelectedItems.Count == 1 && pending == null) note = null; state(); };
             search.Box.TextChanged += delegate { fill(); }; fill();
+            head.MouseClick += (o, e) =>
+            {
+                int at = s.Ar ? w - 1 - e.X : e.X, i = 0; while (i < cols.Length - 1 && at >= cols[i]) at -= cols[i++];
+                sortDown = i == sortCol && !sortDown; sortCol = i; head.Invalidate(); fill();
+                if (lv.Items.Count > 0) lv.EnsureVisible(lv.SelectedIndices.Count == 1 ? lv.SelectedIndices[0] : 0);
+            };
 
             // the uninstaller is a separate program: watch until its entry disappears
             var watch = new Timer { Interval = 2000 };

@@ -10,6 +10,7 @@ Security health check for Windows 10 and 11, with an English and Arabic interfac
 - Compares each scan with the earlier reports of the same computer.
 - Shows results in English or Arabic, in a dark or light theme.
 - Opens previous reports, and searches and filters issues and installed software.
+- Sorts the software list by name, version, publisher or status: click a column title, click again to reverse.
 - Uninstalls programs you added, one at a time and only after you confirm, using the program's own uninstaller. Windows components, drivers and shared runtimes are protected.
 - Exports the report to PDF (uses the installed Microsoft Edge or Google Chrome, offline).
 - Saves an HTML and a JSON report in `Documents\SecuLens Reports`.

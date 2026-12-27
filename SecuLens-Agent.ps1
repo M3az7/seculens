@@ -29,7 +29,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.1.1'
+$AgentVersion = '1.2.0'
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 
@@ -1661,6 +1661,219 @@ Invoke-Check 'Data' 'Windows Recall' {
     else { Add-Finding 'Data' 'Windows Recall' 'Pass' 'Recall snapshots are off.' -Evidence $ev }
 }
 
+# ================================================================= RUN BOX, SHORTCUTS, HIDDEN ACCOUNTS, BITS, DEVICES
+# Attack-style command lines (ClickFix / FileFix tricks). Returns the reason only: the command itself may hold passwords.
+function Get-CommandRisk([string]$Cmd) {
+    $r = @(); $serious = $true
+    if ($Cmd -match '(?i)\b(powershell|pwsh)\b.*\s[-/](e|ec|enc|encodedcommand)\s+["'']?[A-Za-z0-9+/=]{16,}') { $r += 'encoded PowerShell command' }
+    if ($Cmd -match '(?i)\b(powershell|pwsh|cmd|mshta|curl|certutil|bitsadmin|msiexec|rundll32|regsvr32|wscript|cscript|conhost|finger)(\.exe)?\b.*(https?://|\b(iex|irm|iwr|invoke-expression|invoke-webrequest|invoke-restmethod|downloadstring|downloadfile)\b)') { $r += 'downloads and runs code' }
+    if ($Cmd -match '(?i)\b(mshta|rundll32|regsvr32)(\.exe)?\b.*\\\\[^\\\s]+\\') { $r += 'runs code from a network address' }
+    if ($Cmd -match '(?i)\b(powershell|pwsh|cmd|mshta|curl)\b.*(captcha|not a robot|i am human|human verification|verification id)') { $r += 'fake "verify you are human" text' }
+    if (-not $r -and $Cmd -match '(?i)\b(powershell|pwsh)\b.*\s-w(in|indowstyle)?\s+(h|hid|hidden|1)\b') { $r += 'hidden PowerShell window'; $serious = $false }
+    if (-not $r) { return }
+    $site = if ($Cmd -match '(?i)https?://([^/\s"''<>)]+)') { ($matches[1] -split '@')[-1] } else { '' }
+    [pscustomobject]@{ Reason = ($r -join ' + ') + $(if ($site) { " (address: $site)" }); Serious = $serious }
+}
+
+Invoke-Check 'Compromise' 'Suspicious Run commands' {
+    $base = "$Hkcu\Software\Microsoft\Windows\CurrentVersion\Explorer"; $cmds = @()
+    foreach ($k in @(@('Run box (Win+R)', "$base\RunMRU"), @('File Explorer address bar', "$base\TypedPaths"))) {
+        $p = Get-ItemProperty $k[1] -ErrorAction SilentlyContinue
+        if ($p) { foreach ($v in $p.PSObject.Properties) { if ($v.Name -match '^([a-z]|url\d+)$' -and $v.Value) { $cmds += [pscustomobject]@{ Where = $k[0]; Cmd = ([string]$v.Value -replace '\\1$', '') } } } }
+    }
+    if (-not $cmds) { Add-Finding 'Compromise' 'Suspicious Run commands' 'Info' 'The Run box history is empty, so there is nothing to review.'; return }
+    $hits = @(foreach ($c in $cmds) { $x = Get-CommandRisk $c.Cmd; if ($x) { [pscustomobject]@{ Text = "$($c.Where): $($x.Reason)"; Serious = $x.Serious } } })
+    $ev = @($hits | ForEach-Object { $_.Text } | Select-Object -Unique -First 10)
+    if (@($hits | Where-Object { $_.Serious }).Count) { Add-Finding 'Compromise' 'Suspicious Run commands' 'Fail' "$($hits.Count) attack-style command(s) were pasted into the Run box or the address bar." 'Treat this device as possibly infected. (Command text is not copied into this report.)' 'High' -Evidence $ev }
+    elseif ($hits) { Add-Finding 'Compromise' 'Suspicious Run commands' 'Warning' 'A hidden PowerShell command was started from the Run box.' 'Confirm who ran it and why.' 'Medium' -Evidence $ev }
+    else { Add-Finding 'Compromise' 'Suspicious Run commands' 'Pass' "$($cmds.Count) saved entries checked; none look like an attack." }
+}
+
+Invoke-Check 'Compromise' 'Modified shortcuts' {
+    $dirs = @($Person.Desktop, "$($Person.Home)\AppData\Roaming\Microsoft\Windows\Start Menu", "$($Person.Home)\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch",
+              [Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('CommonStartMenu')) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
+    $links = @($dirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter *.lnk -File -Recurse -Force -ErrorAction SilentlyContinue } | Select-Object -First 600)
+    $sh = New-Object -ComObject WScript.Shell; $n = 0; $serious = $false; $ev = @()
+    foreach ($l in $links) {
+        try { $s = $sh.CreateShortcut($l.FullName); $t = [string]$s.TargetPath; $a = [string]$s.Arguments } catch { continue }   # opened for reading, never saved
+        if (-not $t) { continue }
+        $n++; $exe = ($t -split '[\\/]')[-1]; $why = @()
+        if ($exe -match '(?i)^(chrome|msedge|firefox|brave|opera|vivaldi|iexplore)\.exe$') {
+            if ($a -match '(?i)(^|[\s"])(https?://|www\.)([^/\s"]+)' -and $a -notmatch '(?i)--app[=-]') { $why += "opens a website by itself (address: $(($matches[3] -split '@')[-1]))" }
+            if ($a -match '(?i)--(load-extension|proxy-server|proxy-pac-url|disable-web-security|remote-debugging-port|ignore-certificate-errors)\b') { $why += "unsafe browser option --$($matches[1])" }
+        }
+        elseif ($l.BaseName -match '(?i)^(google chrome|microsoft edge|(mozilla )?firefox|brave|opera( browser)?)$' -and $t -match '(?i)\.(exe|bat|cmd|vbs|js|ps1)$' -and $exe -notmatch '(?i)^(chrome_proxy|launcher|\w*portable)\.exe$') { $why += "named like a browser but opens $exe"; $serious = $true }
+        $x = Get-CommandRisk "$exe $a"; if ($x) { $why += $x.Reason; if ($x.Serious) { $serious = $true } }
+        if ($why) { $ev += "$($l.BaseName): $($why -join '; ')" }
+    }
+    try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($sh) } catch { }
+    $ev = @($ev | Select-Object -Unique)
+    if ($ev -and $serious) { Add-Finding 'Compromise' 'Modified shortcuts' 'Fail' "$($ev.Count) shortcut(s) start hidden or unexpected programs." 'Delete these shortcuts and scan the device.' 'High' -Evidence @($ev | Select-Object -First 10) }
+    elseif ($ev) { Add-Finding 'Compromise' 'Modified shortcuts' 'Warning' "$($ev.Count) shortcut(s) open with extra options or websites." 'Confirm you made these shortcuts yourself.' 'Medium' -Evidence @($ev | Select-Object -First 10) }
+    elseif ($n) { Add-Finding 'Compromise' 'Modified shortcuts' 'Pass' "$n shortcuts checked; none were modified to open something else." }
+    else { Add-Finding 'Compromise' 'Modified shortcuts' 'Info' 'No shortcuts could be read.' }
+}
+
+Invoke-Check 'Compromise' 'Hidden user accounts' {
+    $users = @(Get-LocalUser | Where-Object { $_.Enabled }); $names = @()
+    $list = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' -ErrorAction SilentlyContinue
+    if ($list) { $names = @($list.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' -and "$($_.Value)" -eq '0' } | ForEach-Object { $_.Name }) }
+    $hidden = @($users | Where-Object { $names -contains $_.Name -or $_.Name -match '\$$' })
+    if (-not $hidden) { Add-Finding 'Compromise' 'Hidden user accounts' 'Pass' 'No active account is hidden from the sign-in screen.'; return }
+    $admins = try { @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop | ForEach-Object { [string]$_.SID }) } catch { @() }
+    $ev = @($hidden | ForEach-Object { "Account '$($_.Name)' is hidden$(if ($admins -contains [string]$_.SID) { ' and is an administrator' })" })
+    if (@($hidden | Where-Object { $admins -contains [string]$_.SID }).Count) { Add-Finding 'Compromise' 'Hidden user accounts' 'Fail' 'A hidden account has administrator rights.' 'Find out who created it; disable it if nobody knows.' 'High' -Evidence $ev }
+    else { Add-Finding 'Compromise' 'Hidden user accounts' 'Warning' "$($hidden.Count) active account(s) are hidden from the sign-in screen." 'Confirm which program or person created each account.' 'Medium' -Evidence $ev }
+}
+
+# Only the site and file name are reported: download links can carry access tokens.
+function Get-DownloadRisk([string]$Url, [string]$File) {
+    $u = $null; if (-not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$u) -or $u.Scheme -notmatch '^(https?|ftp)$') { return }
+    $h = $u.Host; $leaf = [Uri]::UnescapeDataString(($u.AbsolutePath -split '/')[-1])
+    if ($h -match '(?i)(^|\.)(microsoft|windowsupdate|windows|office|office365|msedge|live|skype|xboxlive|azureedge|visualstudio|google|gvt1|gvt2|googleapis|mozilla|firefox|adobe|dell|hp|lenovo|intel|nvidia|amd|apple|dropbox|zoom)\.(com|net|org|us)$') { return }
+    $ip = $u.HostNameType -in 'IPv4','IPv6'
+    if ($ip -and $h -match '^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[?(::1|f[cde]))') { return }   # company update servers
+    if ($ip) { return "$leaf from $h (address without a name)" }
+    if ("$leaf|$File" -match '(?i)\.(exe|dll|msi|scr|ps1|bat|cmd|vbs|js|hta)(\||$)') { return "$leaf from $h (program from an unknown site)" }
+}
+
+Invoke-Check 'Compromise' 'Background downloads (BITS)' {
+    if (-not $isAdmin) { Add-Finding 'Compromise' 'Background downloads (BITS)' 'Info' 'Administrator rights are needed to read the download queue.'; return }
+    $ev = @(); $seen = 0
+    foreach ($j in @(Get-BitsTransfer -AllUsers -ErrorAction SilentlyContinue)) {
+        foreach ($f in @($j.FileList)) { $seen++; $x = Get-DownloadRisk $f.RemoteName $f.LocalName; if ($x) { $ev += "Waiting now: $x" } }
+    }
+    foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Bits-Client/Operational'; Id = 59; StartTime = (Get-Date).AddDays(-30) } -MaxEvents 2000 -ErrorAction SilentlyContinue)) {
+        $url = $e.Properties | ForEach-Object { [string]$_.Value } | Where-Object { $_ -match '^(https?|ftp)://' } | Select-Object -First 1
+        if ($url) { $seen++; $x = Get-DownloadRisk $url ''; if ($x) { $ev += "Event ID 59 on $($e.TimeCreated.ToString('yyyy-MM-dd')): $x" } }
+    }
+    $ev = @($ev | Select-Object -Unique)
+    if ($ev) { Add-Finding 'Compromise' 'Background downloads (BITS)' 'Warning' "$($ev.Count) background download(s) came from unusual addresses." 'Confirm which program started each download.' 'Medium' -Evidence @($ev | Select-Object -First 10) }
+    else { Add-Finding 'Compromise' 'Background downloads (BITS)' 'Pass' "$seen background downloads checked (30 days); none from unusual addresses." }
+}
+
+# ---- Saved passwords for other systems: names only, the passwords are never read
+Invoke-Check 'Data' 'Saved Windows passwords' {
+    if ($Person.Other) { Add-Finding 'Data' 'Saved Windows passwords' 'Info' 'Not checked: Windows shows saved passwords only to the signed-in user, and the scan ran with another administrator account.'; return }
+    $items = @(cmdkey.exe /list 2>$null | ForEach-Object { if ("$_" -match '(?i)(\w+):(target|interactive)=(.+?)\s*$') { [pscustomobject]@{ Kind = $matches[1]; Mode = $matches[2]; Name = ($matches[3] -replace '//[^/@]*@', '//') } } })
+    $runas = @($items | Where-Object { $_.Mode -eq 'interactive' })
+    $sys = @($items | Where-Object { $_.Mode -ne 'interactive' -and ($_.Kind -like 'Domain*' -or $_.Name -match '^(?i)TERMSRV/') })
+    $ev = @($runas | ForEach-Object { "Saved for 'run as' (runas /savecred): $($_.Name)" }) + @($sys | Select-Object -First 10 | ForEach-Object { "Saved for another computer or server: $($_.Name)" })
+    $other = $items.Count - $runas.Count - $sys.Count; if ($other -gt 0) { $ev += "Other app sign-ins stored by Windows: $other" }
+    if ($runas) { Add-Finding 'Data' 'Saved Windows passwords' 'Warning' 'A saved password lets any program on this PC run as another account.' 'Remove passwords saved with runas /savecred.' 'High' -Evidence $ev }
+    elseif ($sys) { Add-Finding 'Data' 'Saved Windows passwords' 'Warning' "Passwords for $($sys.Count) other computer(s) or server(s) are saved in Windows." 'Remove the ones you no longer use.' 'Medium' -Evidence $ev }
+    else { Add-Finding 'Data' 'Saved Windows passwords' 'Pass' 'No passwords for other computers or servers are saved.' -Evidence $ev }
+}
+
+Invoke-Check 'Data' 'Camera and microphone use' {
+    $root = "$Hkcu\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore"
+    if (-not (Test-Path "$root\webcam") -and -not (Test-Path "$root\microphone")) { Add-Finding 'Data' 'Camera and microphone use' 'Info' 'Windows has no record of camera or microphone use.'; return }
+    $since = (Get-Date).AddDays(-30); $uses = @()
+    foreach ($c in @(@('webcam', 'Camera'), @('microphone', 'Microphone'))) {
+        foreach ($k in @(Get-ChildItem "$root\$($c[0])" -ErrorAction SilentlyContinue) + @(Get-ChildItem "$root\$($c[0])\NonPackaged" -ErrorAction SilentlyContinue)) {
+            if (-not $k -or $k.PSChildName -eq 'NonPackaged') { continue }
+            $start = 0L; $stop = 0L; [void][long]::TryParse([string]$k.GetValue('LastUsedTimeStart'), [ref]$start); [void][long]::TryParse([string]$k.GetValue('LastUsedTimeStop'), [ref]$stop)
+            if ($start -le 0) { continue }
+            $at = try { [DateTime]::FromFileTime($start) } catch { continue }; if ($at -lt $since) { continue }
+            $path = if ($k.PSChildName -match '#') { $k.PSChildName -replace '#', '\' } else { '' }
+            $odd = $path -and ($path -match '(?i)\\Temp\\|\\Downloads\\|\\Users\\Public\\' -or ($path -match $UserWritable -and (Test-Signed $path) -eq $false))
+            $uses += [pscustomobject]@{ App = $(if ($path) { ($path -split '\\')[-1] } else { ($k.PSChildName -split '_')[0] }); Odd = $odd; At = $at
+                Text = "$($c[1]): $(if ($path) { if ($odd) { $path } else { ($path -split '\\')[-1] } } else { ($k.PSChildName -split '_')[0] }), $(if ($stop -eq 0) { 'in use during the scan' } else { "last used $($at.ToString('yyyy-MM-dd HH:mm'))" })" }
+        }
+    }
+    $ev = @($uses | Sort-Object @{ e = 'Odd'; Descending = $true }, @{ e = 'At'; Descending = $true } | ForEach-Object { $_.Text } | Select-Object -First 12)
+    $odd = @($uses | Where-Object { $_.Odd }); $apps = @($uses | ForEach-Object { $_.App } | Select-Object -Unique).Count
+    if ($odd) { Add-Finding 'Data' 'Camera and microphone use' 'Warning' "$($odd.Count) program(s) in a temporary or unusual folder used the camera or microphone." 'Confirm you know these programs.' 'High' -Evidence $ev }
+    elseif ($uses) { Add-Finding 'Data' 'Camera and microphone use' 'Pass' "$apps program(s) used the camera or microphone in the last 30 days; none run from an unusual folder." -Evidence $ev }
+    else { Add-Finding 'Data' 'Camera and microphone use' 'Pass' 'No program used the camera or microphone in the last 30 days.' }
+}
+
+Invoke-Check 'Network' 'DNS encryption' {
+    if ([int]$ntVer.CurrentBuildNumber -lt 20348) { Add-Finding 'Network' 'DNS encryption' 'Info' 'This Windows version cannot encrypt DNS for the whole system; browsers can do it themselves.'; return }
+    $pol = Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient' 'DoHPolicy'; $auto = Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters' 'EnableAutoDoh'
+    $set = @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\InterfaceSpecificParameters' -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-ChildItem "$($_.PSPath)\DohInterfaceSettings" -Recurse -ErrorAction SilentlyContinue } | Where-Object { $_ -and $_.GetValue('DohFlags') })
+    $ev = @("Encrypted DNS servers configured: $($set.Count)", "Policy DoHPolicy: $(if ($null -eq $pol) { 'not set' } else { $pol })")
+    if ($pol -ne 1 -and ($set -or $pol -eq 3 -or $auto -eq 2)) { Add-Finding 'Network' 'DNS encryption' 'Pass' 'Encrypted DNS (DNS over HTTPS) is configured.' -Evidence $ev }
+    elseif ($cs.PartOfDomain) { Add-Finding 'Network' 'DNS encryption' 'Info' 'DNS is not encrypted; company networks usually need their own DNS servers.' -Evidence $ev }
+    else { Add-Finding 'Network' 'DNS encryption' 'Warning' 'DNS requests are sent without encryption.' 'Turn on DNS over HTTPS.' 'Low' -Evidence $ev }
+}
+
+Invoke-Check 'Network' 'Automatic proxy detection (WPAD)' {
+    $b = @(Get-RegValue "$Hkcu\Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections" 'DefaultConnectionSettings')
+    $off = Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\WinHttp' 'DisableWpad'
+    $on = if ($b.Count -gt 8) { ([int]$b[8] -band 8) -ne 0 } else { $true }   # on by default
+    $ev = @("Automatically detect settings: $(if ($on) { 'on' } else { 'off' })", "Policy DisableWpad: $(if ($null -eq $off) { 'not set' } else { $off })")
+    if ($off -eq 1 -or -not $on) { Add-Finding 'Network' 'Automatic proxy detection (WPAD)' 'Pass' 'Automatic proxy detection is off.' -Evidence $ev }
+    else { Add-Finding 'Network' 'Automatic proxy detection (WPAD)' 'Warning' 'Windows searches the network for a proxy by itself (WPAD).' 'Turn off automatic proxy detection.' 'Low' -Evidence $ev }
+}
+
+Invoke-Check 'Network' 'Bluetooth and nearby sharing' {
+    $bt = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Bluetooth'" -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'OK' })
+    $share = Get-RegValue "$Hkcu\Software\Microsoft\Windows\CurrentVersion\CDP" 'NearShareChannelUserAuthzPolicy'
+    $paired = @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices' -ErrorAction SilentlyContinue).Count
+    $ev = @("Bluetooth: $(if ($bt) { 'on' } else { 'off or not present' })", "Paired devices: $paired", "Nearby sharing: $(switch ($share) { 2 { 'everyone nearby' } 1 { 'my devices only' } default { 'off' } })")
+    if ($share -eq 2) { Add-Finding 'Network' 'Bluetooth and nearby sharing' 'Warning' 'Anyone nearby can send files to this device.' 'Limit nearby sharing to your own devices.' 'Low' -Evidence $ev }
+    elseif (-not $bt) { Add-Finding 'Network' 'Bluetooth and nearby sharing' 'Info' 'Bluetooth is off or not present.' -Evidence $ev }
+    else { Add-Finding 'Network' 'Bluetooth and nearby sharing' 'Pass' 'Bluetooth is on and nearby sharing is not open to everyone.' -Evidence $ev }
+}
+
+Invoke-Check 'Hardening' 'Thunderbolt DMA protection' {
+    $tb = @(Get-CimInstance Win32_PnPEntity -Filter "Name LIKE '%Thunderbolt%' OR Name LIKE '%USB4%'" -ErrorAction SilentlyContinue)
+    if (-not $tb) { Add-Finding 'Hardening' 'Thunderbolt DMA protection' 'Info' 'No Thunderbolt or USB4 port was found.'; return }
+    $enum = Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Kernel DMA Protection' 'DeviceEnumerationPolicy'; $lock = Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\FVE' 'DisableExternalDMAUnderLock'
+    $dg = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction SilentlyContinue
+    $hw = $dg -and @($dg.AvailableSecurityProperties) -contains 3
+    $ev = @($tb | Select-Object -First 3 | ForEach-Object { "Port: $($_.Name)" }) + @("Hardware DMA protection available: $(if ($hw) { 'yes' } else { 'no' })", "Policy DeviceEnumerationPolicy: $(if ($null -eq $enum) { 'not set' } else { $enum })", "Policy DisableExternalDMAUnderLock: $(if ($null -eq $lock) { 'not set' } else { $lock })")
+    if ($lock -eq 1 -or ($hw -and $enum -in 0, 1)) { Add-Finding 'Hardening' 'Thunderbolt DMA protection' 'Pass' 'New Thunderbolt devices are blocked while the PC is locked.' -Evidence $ev }
+    elseif ($hw) { Add-Finding 'Hardening' 'Thunderbolt DMA protection' 'Info' 'The hardware supports DMA protection; confirm in System Information that it is on.' -Evidence $ev }
+    else { Add-Finding 'Hardening' 'Thunderbolt DMA protection' 'Warning' 'A device plugged into the Thunderbolt port could read the memory of this PC.' 'Turn on DMA protection.' 'Medium' -Evidence $ev }
+}
+
+Invoke-Check 'Data' 'Disk health' {
+    $ev = @(); $bad = $false; $warn = $false; $known = 0
+    foreach ($d in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
+        $h = "$($d.HealthStatus)"; $c = try { $d | Get-StorageReliabilityCounter -ErrorAction Stop } catch { $null }
+        $state = switch -Regex ($h) { '^(0|Healthy)$' { 'healthy' } '^(1|Warning)$' { 'warning' } '^(2|Unhealthy)$' { 'failing' } default { 'not reported' } }
+        if ($state -ne 'not reported') { $known++ }
+        if ($state -eq 'failing') { $bad = $true } elseif ($state -eq 'warning') { $warn = $true }
+        $x = "Disk $($d.FriendlyName): $state"
+        if ($c) {
+            if ($c.Wear -gt 0) { $x += ", $($c.Wear)% worn"; if ($c.Wear -ge 90) { $warn = $true } }
+            if ($c.Temperature -gt 0) { $x += ", $($c.Temperature) degrees C" }
+            if ($c.PowerOnHours -gt 0) { $x += ", $($c.PowerOnHours) hours on" }
+            if ($c.ReadErrorsUncorrected -gt 0 -or $c.WriteErrorsUncorrected -gt 0) { $x += ", $([long]$c.ReadErrorsUncorrected + [long]$c.WriteErrorsUncorrected) uncorrected errors"; $warn = $true }
+        }
+        $ev += $x
+    }
+    if (@(Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictStatus -ErrorAction SilentlyContinue | Where-Object { $_.PredictFailure }).Count) { $bad = $true; $ev += 'SMART: a disk predicts its own failure.' }
+    $blocks = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'disk'; Id = 7; StartTime = (Get-Date).AddDays(-30) } -MaxEvents 200 -ErrorAction SilentlyContinue).Count
+    if ($blocks) { $warn = $true; $ev += "Event ID 7 (bad block): $blocks in 30 days" }
+    if ($bad) { Add-Finding 'Data' 'Disk health' 'Fail' 'A disk reports that it is failing.' 'Copy your files to another disk today, then replace the disk.' 'High' -Evidence $ev }
+    elseif ($warn) { Add-Finding 'Data' 'Disk health' 'Warning' 'A disk shows early signs of failure or heavy wear.' 'Back up your files and plan to replace the disk.' 'Medium' -Evidence $ev }
+    elseif ($known) { Add-Finding 'Data' 'Disk health' 'Pass' 'All disks that report their health are healthy.' -Evidence $ev }
+    else { Add-Finding 'Data' 'Disk health' 'Info' 'The disks do not report their health.' -Evidence $ev }
+}
+
+Invoke-Check 'Ransomware' 'Restore points' {
+    if (-not $isAdmin) { Add-Finding 'Ransomware' 'Restore points' 'Info' 'Administrator rights are needed to read restore points.'; return }
+    # deleted snapshots are a typical ransomware step; Windows records it only when process auditing is on
+    $paths = foreach ($d in "$env:SystemRoot\System32", 'C:\Windows\System32' | Select-Object -Unique) { foreach ($e in 'vssadmin.exe', 'wbadmin.exe', 'wbem\WMIC.exe') { "Data[@Name='NewProcessName']='$d\$e'" } }
+    $q = "*[System[(EventID=4688) and TimeCreated[timediff(@SystemTime) <= 2592000000]] and EventData[$($paths -join ' or ')]]"
+    $del = @(Get-WinEvent -LogName Security -FilterXPath $q -MaxEvents 200 -ErrorAction SilentlyContinue | Where-Object { $_.Properties.Count -gt 8 -and "$($_.Properties[8].Value)" -match '(?i)delete' -and "$($_.Properties[8].Value)" -match '(?i)shadow|catalog|systemstatebackup|backup' })
+    $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
+    $off = (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\SystemRestore' 'DisableSR') -eq 1 -or -not (Get-RegValue $k 'RPSessionInterval')
+    $pts = @(try { Get-ComputerRestorePoint -ErrorAction Stop } catch { }); $vss = @(Get-CimInstance Win32_ShadowCopy -ErrorAction SilentlyContinue).Count
+    $last = $pts | Where-Object { $_ } | Sort-Object SequenceNumber | Select-Object -Last 1
+    $when = try { if ($last) { [Management.ManagementDateTimeConverter]::ToDateTime([string]$last.CreationTime).ToString('yyyy-MM-dd') } else { 'none' } } catch { 'unknown' }
+    $ev = @("System Restore: $(if ($off) { 'off' } else { 'on' })", "Restore points: $($pts.Count), newest: $when", "Shadow copies: $vss")
+    if ($del) { $ev = @($del | Select-Object -First 5 | ForEach-Object { "Event ID 4688: a command deleted backup copies on $($_.TimeCreated.ToString('yyyy-MM-dd HH:mm'))" }) + $ev
+        Add-Finding 'Ransomware' 'Restore points' 'Fail' 'Hidden backup copies (shadow copies) were deleted by a command in the last 30 days.' 'Find out who ran the command; ransomware does this before encrypting files.' 'High' -Evidence $ev }
+    elseif ($off) { Add-Finding 'Ransomware' 'Restore points' 'Warning' 'System Restore is off, so Windows cannot be rolled back after a problem.' 'Turn on System Protection for the Windows drive.' 'Low' -Evidence $ev }
+    elseif (-not $pts) { Add-Finding 'Ransomware' 'Restore points' 'Warning' 'System Restore is on but there is no restore point.' 'Create a restore point now.' 'Low' -Evidence $ev }
+    else { Add-Finding 'Ransomware' 'Restore points' 'Pass' "$($pts.Count) restore point(s) available." -Evidence $ev }
+}
+
 # ================================================================= ROOT-CAUSE INVESTIGATIONS
 Write-Host '  [>>] Starting root-cause analysis' -ForegroundColor DarkGray
 # For every Fail/Warning we dig into the evidence (event IDs, policies, services) and record
@@ -2030,6 +2243,18 @@ $KB = @(
  @{ m='^Developer mode'; w=1; why='Developer mode allows side-loading unsigned apps; WSL runs Linux programs that most security tools barely see.'; steps=@('Settings > System > For developers > Developer Mode = Off (unless needed).','Keep WSL only on developer machines and keep its distributions updated.'); verify='Run this check again'; ref='' }
  @{ m='^Application control'; w=2; why='Allow-listing stops unknown programs - including new ransomware - from running at all.'; steps=@('Business: deploy App Control for Business (WDAC) or AppLocker in audit mode, review, then enforce.','Home: keep Smart App Control on (Windows Security > App & browser control).'); verify='Get-AppLockerPolicy -Effective'; ref='' }
  @{ m='^Windows Recall'; w=1; why='Recall stores screenshots of everything on screen, which may include passwords, customer data and confidential documents.'; steps=@('Group Policy: Windows Components > Windows AI > Turn off saving snapshots for Windows = Enabled.','Or remove the feature: Turn Windows features on or off > Recall.'); verify='Get-WindowsOptionalFeature -Online -FeatureName Recall'; ref='' }
+ @{ m='^Suspicious Run commands'; w=5; why='Fake "verify you are human" pages ask people to press Win+R and paste a command that installs a password stealer.'; steps=@('Disconnect from the internet and run a full scan, then a Microsoft Defender Offline scan.','From another clean device, change the passwords you use on this PC and sign out all sessions.','Never paste a command from a website into the Run box or the File Explorer address bar.'); verify='Run this check again'; ref='MITRE ATT&CK T1204.004' }
+ @{ m='^Modified shortcuts'; w=3; why='Malware edits browser shortcuts to open advertising or phishing pages, or to start itself with the browser.'; steps=@('Right-click the shortcut > Properties and read the Target box.','Delete the shortcut and create a new one from the program itself.','If a hidden command was found, run a full antivirus scan.'); verify='Run this check again'; ref='MITRE ATT&CK T1547.009' }
+ @{ m='^Hidden user accounts'; w=4; why='Attackers hide an account from the sign-in screen so they can come back without being noticed.'; steps=@('Ask who created the account; some programs create one for their own service.','If nobody knows it, run as admin: Disable-LocalUser -Name "<account>"','Check when it was created and which programs were installed that day.'); verify='Get-LocalUser | Where-Object Enabled'; ref='MITRE ATT&CK T1564.002' }
+ @{ m='^Background downloads'; w=3; why='Malware uses the Windows background transfer service (BITS) because its downloads look like normal updates.'; steps=@('Look up the address and the program that uses it.','Remove an unknown waiting job as admin: Get-BitsTransfer -AllUsers | Remove-BitsTransfer','Scan the downloaded file with your antivirus.'); verify='Get-BitsTransfer -AllUsers'; ref='MITRE ATT&CK T1197' }
+ @{ m='^Saved Windows passwords'; w=2; why='Anyone who takes over this PC can use the saved passwords to move on to your other computers and servers.'; steps=@('Control Panel > Credential Manager > Windows Credentials: remove the entries you no longer need.','Do not save passwords of administrator accounts or servers.'); verify='cmdkey /list'; ref='MITRE ATT&CK T1555.004' }
+ @{ m='^Camera and microphone'; w=2; why='Spyware records sound and video; Windows keeps a list of the programs that used the camera and microphone.'; steps=@('Settings > Privacy > Camera and Settings > Privacy > Microphone: turn off the programs you do not need.','If you do not know a program in the list, scan its file and uninstall it.'); verify='Run this check again'; ref='MITRE ATT&CK T1125' }
+ @{ m='^DNS encryption'; w=1; why='Without encryption, others on the network can see and change the names of the sites you open.'; steps=@('Settings > Network & internet > your connection > DNS server assignment > Edit: choose Manual, enter a trusted DNS server and turn on DNS over HTTPS.','On a company network, ask IT first.'); verify='Get-DnsClientDohServerAddress'; ref='' }
+ @{ m='^Automatic proxy detection'; w=2; why='An attacker on the same network can answer the search for a proxy and pass your traffic through their device.'; steps=@('Settings > Network & internet > Proxy > Automatically detect settings = Off.','On a company network, ask IT first; some networks need this setting.'); verify='Run this check again'; ref='MITRE ATT&CK T1557' }
+ @{ m='^Bluetooth and nearby'; w=1; why='Open sharing lets strangers nearby push files to this device.'; steps=@('Settings > System > Nearby sharing: choose My devices only or Off.','Turn Bluetooth off when you do not use it and remove old paired devices.'); verify='Run this check again'; ref='' }
+ @{ m='^Thunderbolt DMA'; w=2; why='A malicious device in a Thunderbolt port can read passwords and encryption keys straight from memory.'; steps=@('Turn on virtualization (VT-d or AMD-Vi) and Kernel DMA Protection in the BIOS/UEFI if the PC supports them.','Group Policy: BitLocker Drive Encryption > Disable new DMA devices when this computer is locked = Enabled.','Do not leave the PC unattended while it is on.'); verify='msinfo32 > Kernel DMA Protection'; ref='' }
+ @{ m='^Disk health'; w=3; why='A failing disk loses files without warning, and there is no recovery without a backup.'; steps=@('Copy your important files to another disk now.','Check the disk with the tool of its manufacturer.','Replace the disk if the warning stays.'); verify='Get-PhysicalDisk | Select FriendlyName,HealthStatus'; ref='' }
+ @{ m='^Restore points'; w=2; why='Restore points undo a bad update or driver, and ransomware deletes them first. They do not replace a backup.'; steps=@('Search for "Create a restore point" > choose the Windows drive > Configure > Turn on system protection.','Press Create to make a restore point now.','If a command deleted the copies and you do not know why, disconnect the PC and scan it.'); verify='Get-ComputerRestorePoint'; ref='MITRE ATT&CK T1490' }
  @{ m='^EDR'; w=3; why='EDR detects and lets a SOC respond to attacks that get past antivirus.'; steps=@('Deploy an EDR (e.g. Microsoft Defender for Endpoint, CrowdStrike, SentinelOne) monitored 24/7.'); verify='Run this check again'; ref='' }
 )
 foreach ($f in $Findings) {
@@ -2101,6 +2326,15 @@ $ControlMap = @(
     @{ m = '^Secure Boot certificates'; nca = @('2-3','2-10'); cis = @('4.1','7.3') }
     @{ m = '^System drive free space'; nca = @('2-10'); cis = @('7.3') }
     @{ m = '^Windows Recall'; nca = @('2-7'); cis = @('3.3') }
+    @{ m = '^Suspicious Run commands|^Modified shortcuts|^Background downloads'; nca = @('2-3'); cis = @('10.1') }
+    @{ m = '^Hidden user accounts'; nca = @('2-2'); cis = @('5.1') }
+    @{ m = '^Saved Windows passwords'; nca = @('2-2'); cis = @('4.1') }
+    @{ m = '^DNS encryption'; nca = @('2-5'); cis = @('3.10') }
+    @{ m = '^Automatic proxy detection'; nca = @('2-5'); cis = @('4.8') }
+    @{ m = '^Bluetooth and nearby'; nca = @('2-3'); cis = @('4.8') }
+    @{ m = '^Thunderbolt DMA'; nca = @('2-3'); cis = @('4.1') }
+    @{ m = '^Restore points'; nca = @('2-9'); cis = @('11.3') }
+    # 'Camera and microphone use' and 'Disk health' count in the score only: no control asks for them directly
     @{ m = '^EDR';                               nca = @('2-3','2-12'); cis = @('10.1','13.2') }
 )
 foreach ($f in $Findings) {
@@ -2109,7 +2343,7 @@ foreach ($f in $Findings) {
     $f | Add-Member -NotePropertyName controls -NotePropertyValue $c -Force
 }
 
-function Get-Compliance($key) {
+function Get-Compliance($key, $list = $Findings) {
     # Each control is scored on ALL checks mapped to it: Pass = 1, Warning = 0.5, Fail = 0.
     #   compliant      : >= 80% and no Fail
     #   partial        : anything in between
@@ -2117,7 +2351,7 @@ function Get-Compliance($key) {
     # Overall percent = average of the control percentages. (Before 3.0.2 a single Warning failed
     # the whole control, so broad NCA controls with dozens of checks always showed 0%.)
     $ctl = @{}
-    foreach ($f in $Findings) {
+    foreach ($f in $list) {
         if ($f.status -notin 'Pass','Warning','Fail') { continue }
         foreach ($id in $f.controls[$key]) {
             if (-not $ctl.ContainsKey($id)) { $ctl[$id] = @{ p = 0; w = 0; f = 0 } }
@@ -2149,16 +2383,19 @@ $Compliance = [ordered]@{ ncaEcc = (Get-Compliance 'ncaEcc'); cis = (Get-Complia
 # Pass = full credit, Warning = partial credit (depends on severity), Fail = no credit.
 # A Critical failure (e.g. no active antivirus) caps the score below "Fair".
 $credit = @{ Low = 0.75; Medium = 0.5; High = 0.35; Critical = 0.2; None = 0.75 }
-$earned = 0.0; $possible = 0.0
-foreach ($f in $Findings) {
-    if ($f.status -notin 'Pass','Warning','Fail') { continue }
-    $w = [double]$f.weight; $possible += $w
-    if ($f.status -eq 'Pass') { $earned += $w }
-    elseif ($f.status -eq 'Warning') { $earned += $w * $credit[$f.severity] }
+function Get-Score($list) {
+    $earned = 0.0; $possible = 0.0
+    foreach ($f in $list) {
+        if ($f.status -notin 'Pass','Warning','Fail') { continue }
+        $w = [double]$f.weight; $possible += $w
+        if ($f.status -eq 'Pass') { $earned += $w }
+        elseif ($f.status -eq 'Warning') { $earned += $w * $credit[$f.severity] }
+    }
+    $r = if ($possible -gt 0) { [int][math]::Round(100 * $earned / $possible) } else { 0 }
+    if (@($list | Where-Object { $_.status -eq 'Fail' -and $_.severity -eq 'Critical' }).Count) { $r = [math]::Min($r, 49) }
+    $r
 }
-$Score = if ($possible -gt 0) { [int][math]::Round(100 * $earned / $possible) } else { 0 }
-$hasCritical = @($Findings | Where-Object { $_.status -eq 'Fail' -and $_.severity -eq 'Critical' }).Count -gt 0
-if ($hasCritical) { $Score = [math]::Min($Score, 49) }
+$Score = Get-Score $Findings
 $Rating = if ($Score -ge 80) { 'Good' } elseif ($Score -ge 60) { 'Fair' } elseif ($Score -ge 40) { 'Poor' } else { 'Critical' }
 
 $Summary = [ordered]@{
@@ -2224,6 +2461,13 @@ try {
             foreach ($mp in $maps) { $x = $mp.map[$k]; if ($x -and $x.r -gt 1) { $since = $mp.at } else { break } }
             $open += [ordered]@{ category = $c.category; check = $c.check; status = $c.status; firstSeen = $since.ToString('o'); days = [int][math]::Floor(((Get-Date) - $since).TotalDays) }
         }
+        # checks added in a later version must not look like a change of this device: the differences are measured without them
+        $later = 'Suspicious Run commands', 'Modified shortcuts', 'Hidden user accounts', 'Background downloads (BITS)', 'Saved Windows passwords', 'Camera and microphone use',
+                 'DNS encryption', 'Automatic proxy detection (WPAD)', 'Bluetooth and nearby sharing', 'Thunderbolt DMA protection', 'Disk health', 'Restore points'
+        $oldNames = @($b.findings | ForEach-Object { $_.check })
+        $added = @($Findings | Where-Object { $_.check -in $later -and $_.check -notin $oldNames -and $_.status -in 'Pass','Warning','Fail' } | ForEach-Object { $_.check } | Sort-Object -Unique)
+        $same = @($Findings | Where-Object { $_.check -notin $added })
+        $sameScore = Get-Score $same
         $bMethod = "$($b.compliance.ncaEcc.method)"
         $methodChanged = $bMethod -ne 'weighted-v2'
         $hist = @($prev | Select-Object -First 9 | Sort-Object { [datetime]$_.generatedAt } | ForEach-Object { [ordered]@{ generated = ([datetime]$_.generatedAt).ToString('o'); score = [int]$_.summary.score } })
@@ -2232,9 +2476,11 @@ try {
             baseline = [ordered]@{ generated = ([datetime]$b.generatedAt).ToString('o'); agentVersion = "$($b.agent)"; score = [int]$b.summary.score
                                    ncaPercent = [int]$b.compliance.ncaEcc.percent; cisPercent = [int]$b.compliance.cis.percent
                                    complianceMethod = $(if ($bMethod) { $bMethod } else { 'legacy' }); ranAsAdmin = [bool]$b.system.ranAsAdmin }
-            scoreDelta    = $Score - [int]$b.summary.score
-            ncaDelta      = $(if ($methodChanged) { $null } else { $Compliance.ncaEcc.percent - [int]$b.compliance.ncaEcc.percent })
-            cisDelta      = $(if ($methodChanged) { $null } else { $Compliance.cis.percent - [int]$b.compliance.cis.percent })
+            scoreDelta    = $sameScore - [int]$b.summary.score
+            comparableScore = $sameScore
+            addedChecks   = $added.Count
+            ncaDelta      = $(if ($methodChanged) { $null } else { (Get-Compliance 'ncaEcc' $same).percent - [int]$b.compliance.ncaEcc.percent })
+            cisDelta      = $(if ($methodChanged) { $null } else { (Get-Compliance 'cis' $same).percent - [int]$b.compliance.cis.percent })
             methodChanged = $methodChanged
             adminMismatch = ([bool]$b.system.ranAsAdmin -ne [bool]$isAdmin)
             fixed = $fixed; new = $new; worse = $worse; improved = $improved
@@ -2352,6 +2598,7 @@ if ($script:Comparison) {
     }
     $notes = @()
     if ($cp.methodChanged) { $notes += 'The compliance calculation changed since the earlier scan, so compliance percentages are not compared.' }
+    if ($cp.addedChecks) { $notes += "This version added $($cp.addedChecks) checks. The change above compares only the checks both scans have ($($cp.baseline.score) &rarr; $($cp.comparableScore)); the score and compliance percentages of this scan include the new checks." }
     if ($cp.adminMismatch) { $notes += 'One of the two scans ran without administrator rights, so some differences may come from limited access.' }
     if (@($cp.newChecks | Where-Object { $_ }).Count) { $notes += "Checks that did not exist in the earlier version: $(HtmlEnc (@($cp.newChecks | Where-Object { $_ }) -join ', '))" }
     $cmpHtml = "<section><h2>Changes since the last scan</h2><div class='card cmp'><div><small>Compared with $(([datetime]$cp.baseline.generated).ToString('yyyy-MM-dd HH:mm'))</small><b class='$dTone'>$dTxt</b><small>Score $($cp.baseline.score) &rarr; $Score</small></div>$svg</div>" +

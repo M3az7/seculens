@@ -31,7 +31,7 @@ namespace SecuLens
         public class Chg { public string Check, From, To; public int Days; }
         public class Cmp
         {
-            public DateTime BaseDate; public int BaseScore, Delta; public bool MethodChanged, AdminMismatch;
+            public DateTime BaseDate; public int BaseScore, Delta, Added, SameScore; public bool MethodChanged, AdminMismatch;
             public List<Chg> Fixed = new List<Chg>(), New = new List<Chg>(), Worse = new List<Chg>(), Improved = new List<Chg>(), Open = new List<Chg>();
             public List<string> NewChecks = new List<string>();
             public List<KeyValuePair<DateTime, int>> History = new List<KeyValuePair<DateTime, int>>();
@@ -84,7 +84,7 @@ namespace SecuLens
             if (cm != null)
             {
                 var c = new Cmp(); var bl = D(cm, "baseline");
-                c.BaseDate = Dt(S(bl, "generated")); c.BaseScore = I(bl, "score"); c.Delta = I(cm, "scoreDelta");
+                c.BaseDate = Dt(S(bl, "generated")); c.BaseScore = I(bl, "score"); c.Delta = I(cm, "scoreDelta"); c.Added = I(cm, "addedChecks"); c.SameScore = I(cm, "comparableScore");
                 c.MethodChanged = S(cm, "methodChanged").ToLower() == "true"; c.AdminMismatch = S(cm, "adminMismatch").ToLower() == "true";
                 foreach (var pr in new[] { Tuple.Create("fixed", c.Fixed), Tuple.Create("new", c.New), Tuple.Create("worse", c.Worse), Tuple.Create("improved", c.Improved), Tuple.Create("stillOpen", c.Open) })
                     foreach (var o in A(cm, pr.Item1)) { var d = o as Dictionary<string, object>; if (d != null) pr.Item2.Add(new Chg { Check = S(d, "check"), From = S(d, "from"), To = S(d, pr.Item1 == "stillOpen" ? "status" : "to"), Days = I(d, "days") }); }
@@ -586,12 +586,13 @@ namespace SecuLens
             // notes
             var notes = new List<string>();
             if (c.MethodChanged) notes.Add(s.T("The compliance calculation changed since the earlier scan, so compliance percentages are not compared.", "تغيّرت طريقة حساب الامتثال منذ الفحص السابق، لذلك لا تُقارن نسب الامتثال."));
+            if (c.Added > 0) notes.Add(s.T("This version added " + c.Added + " checks; the change compares only the checks both scans have (" + c.BaseScore + " > " + c.SameScore + ").", "أضافت هذه النسخة " + c.Added + " فحصًا؛ والتغيّر محسوب على الفحوص المشتركة بين الفحصين فقط (من " + c.BaseScore + " إلى " + c.SameScore + ")."));
             if (c.AdminMismatch) notes.Add(s.T("One of the two scans ran without administrator rights - some differences may come from limited access.", "أحد الفحصين تم بدون صلاحيات المدير - بعض الفروق قد تكون بسبب نقص الصلاحيات."));
             if (c.NewChecks.Count > 0) notes.Add(s.T(c.NewChecks.Count + " check(s) are new in this version and are not counted as new problems.", c.NewChecks.Count + " فحص جديد في هذه النسخة ولا يُحسب كمشكلة جديدة."));
             if (notes.Count > 0)
             {
                 var nl = new Label { Text = string.Join("\n", notes.ToArray()), Font = Theme.F(8.5f), ForeColor = Theme.Ink(Theme.Amber), Location = new Point(24, y), Size = new Size(w, 18 * notes.Count + 6),
-                    TextAlign = s.Ar ? ContentAlignment.TopRight : ContentAlignment.TopLeft, RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No };
+                    TextAlign = ContentAlignment.TopLeft, RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No };
                 content.Controls.Add(nl); y += 18 * notes.Count + 14;
             }
             Func<string, string> st = s.Status;

@@ -135,6 +135,7 @@ namespace SecuLens
                 }
                 b.Append("</div>");
                 if (c.MethodChanged) b.Append("<p class=\"note\">" + T("The compliance calculation changed since the earlier scan, so compliance percentages are not compared.", "تغيّرت طريقة حساب الامتثال منذ الفحص السابق، لذلك لا تُقارن نسب الامتثال.") + "</p>");
+                if (c.Added > 0) b.Append("<p class=\"note\">" + T("This version added " + c.Added + " checks. The change above compares only the checks both scans have (from " + c.BaseScore + " to " + c.SameScore + "); the score and compliance percentages of this scan include the new checks.", "أضافت هذه النسخة " + c.Added + " فحصًا. التغيّر أعلاه محسوب على الفحوص المشتركة بين الفحصين فقط (من " + c.BaseScore + " إلى " + c.SameScore + ")، أما درجة هذا الفحص ونسب الامتثال فتشمل الفحوص الجديدة.") + "</p>");
                 if (c.AdminMismatch) b.Append("<p class=\"note\">" + T("One of the two scans ran without administrator rights, so some differences may come from limited access.", "أحد الفحصين عمل دون صلاحيات مدير، فقد تكون بعض الفروق بسبب محدودية الوصول.") + "</p>");
                 if (c.NewChecks.Count > 0) b.Append("<p class=\"note\">" + T("Checks that did not exist in the earlier version: ", "فحوص لم تكن موجودة في الإصدار السابق: ") + string.Join(s.Ar ? "، " : ", ", c.NewChecks.Select(x => B(s.D(x))).ToArray()) + "</p>");
                 b.Append("</section>");

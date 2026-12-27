@@ -4,7 +4,7 @@ Security health check for Windows 10 and 11, with an English and Arabic interfac
 
 ## What it does
 
-- Checks updates, antivirus, firewall, encryption, accounts, network, hardening, browsers, logging and signs of compromise.
+- Checks updates, antivirus, firewall, encryption, accounts, network, hardening, browsers, logging, signs of compromise, disk health and restore points.
 - Explains each issue: the evidence found, the likely root cause, the fix steps and a command to verify the fix.
 - Maps the results to NCA ECC (indicative) and CIS Controls v8.
 - Compares each scan with the earlier reports of the same computer.

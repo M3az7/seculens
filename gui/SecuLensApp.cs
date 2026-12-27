@@ -19,8 +19,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("SecuLens")]
 [assembly: AssemblyProduct("SecuLens")]
 [assembly: AssemblyCopyright("(c) 2026 SecuLens")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace SecuLens
 {
@@ -269,7 +269,7 @@ namespace SecuLens
     {
         const int W = 520, H = 720, Pad = 40;
         const int DashW = 1180, DashH = 740;
-        const int ExpectedChecks = 113;
+        const int ExpectedChecks = 125;
 
         readonly Str s = new Str();
         readonly string outputDir;

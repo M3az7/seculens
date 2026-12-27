@@ -12,23 +12,27 @@ namespace SecuLens
     static class ReportExport
     {
         static string H(string s) { return WebUtility.HtmlEncode(s ?? ""); }
-        static string Col(string st) { return st == "Fail" ? "#c8102e" : st == "Warning" ? "#a86a00" : st == "Pass" ? "#1f7a46" : "#666"; }
+        static string Col(string st) { return st == "Fail" ? "var(--bad)" : st == "Warning" ? "var(--warn)" : st == "Pass" ? "var(--ok)" : "var(--muted)"; }
+        const string LightCss = "--bg:#f4f6f7;--panel:#fff;--panel2:#e9edef;--line:#cdd4d8;--text:#1a1d1f;--muted:#5d666b;--accent:#0f766e;--ok:#1b7a43;--warn:#8f5d00;--bad:#c8102e;color-scheme:light";
+        const string DarkCss = "--bg:#121214;--panel:#1c1c1f;--panel2:#26262a;--line:#34343a;--text:#f5f5f7;--muted:#a0a0a8;--accent:#2dd4bf;--ok:#3dbe74;--warn:#e8a814;--bad:#ff6161;color-scheme:dark";
 
-        public static string Html(Report r, Str s)
+        /// <summary>The report as a web page in the chosen theme. Printing and PDF always use the light colours.</summary>
+        public static string Html(Report r, Str s, bool dark)
         {
             var b = new StringBuilder();
             string when = r.Generated.Length >= 16 ? r.Generated.Substring(0, 16).Replace("T", " ") : r.Generated;
             b.Append("<!DOCTYPE html><html lang=\"" + (s.Ar ? "ar\" dir=\"rtl" : "en") + "\"><head><meta charset=\"utf-8\"><title>SecuLens - " + H(r.Sys("computerName")) + "</title><style>")
-             .Append("@page{size:A4;margin:14mm}*{box-sizing:border-box}body{font-family:'Segoe UI',Tahoma,sans-serif;font-size:13px;line-height:1.6;color:#1d1d1f;background:#fff;max-width:900px;margin:0 auto;padding:20px;-webkit-print-color-adjust:exact}")
-             .Append("header{border-bottom:3px solid #0f766e;padding-bottom:10px;margin-bottom:18px}h1{font-size:22px;margin:0;color:#0f766e}h2{font-size:16px;margin:24px 0 10px;color:#0f766e;break-after:avoid}.m{color:#666}")
-             .Append(".g{display:flex;gap:12px}.t{flex:1;border:1px solid #ddd;border-radius:8px;padding:10px;text-align:center}.t b{display:block;font-size:22px}")
-             .Append(".c{border:1px solid #ddd;border-inline-start:4px solid;border-radius:8px;padding:10px 14px;margin:0 0 10px}.c h3{font-size:14px;margin:0;break-after:avoid}.l{font-weight:600;margin-top:8px;color:#0f766e;break-after:avoid}ul,ol{margin:2px 0;padding-inline-start:22px}li,p{overflow-wrap:anywhere;margin:2px 0}")
-             .Append("code{display:block;direction:ltr;text-align:left;background:#f3f4f5;border-radius:6px;padding:6px 10px;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #e5e5e5;padding:5px;text-align:start}")
+             .Append(":root{" + (dark ? DarkCss : LightCss) + "}@media print{:root{" + LightCss + ";--bg:#fff}}@page{size:A4;margin:14mm}*{box-sizing:border-box}body{font-family:'Segoe UI',Tahoma,sans-serif;font-size:13px;line-height:1.6;color:var(--text);background:var(--bg);max-width:900px;margin:0 auto;padding:20px;-webkit-print-color-adjust:exact}html{background:var(--bg)}")
+             .Append("header{border-bottom:3px solid var(--accent);padding-bottom:10px;margin-bottom:18px}h1{font-size:22px;margin:0;color:var(--accent)}h2{font-size:16px;margin:24px 0 10px;color:var(--accent);break-after:avoid}.m{color:var(--muted)}")
+             .Append(".g{display:flex;gap:12px}.t{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;text-align:center}.t b{display:block;font-size:22px}")
+             .Append(".c{background:var(--panel);border:1px solid var(--line);border-inline-start:4px solid;border-radius:8px;padding:10px 14px;margin:0 0 10px}.c h3{font-size:14px;margin:0;break-after:avoid}.l{font-weight:600;margin-top:8px;color:var(--accent);break-after:avoid}ul,ol{margin:2px 0;padding-inline-start:22px}li,p{overflow-wrap:anywhere;margin:2px 0}")
+             .Append("code{display:block;direction:ltr;text-align:left;background:var(--panel2);border-radius:6px;padding:6px 10px;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid var(--line);padding:5px;text-align:start}")
              .Append("</style></head><body><header><h1>SecuLens</h1><div>" + H(s.T("Endpoint security report", "تقرير أمان الجهاز")) + "</div><div class=\"m\"><bdi>" + H(r.Sys("computerName")) + "</bdi> &middot; <bdi>" + H(r.Sys("osName") + " " + r.Sys("displayVersion")) + "</bdi> &middot; <bdi>" + H(when) + "</bdi></div></header>");
             b.Append("<div class=\"g\">");
+            int n = 0; var tileCol = new[] { r.Rating == "Good" ? Col("Pass") : r.Rating == "Fair" ? Col("Warning") : Col("Fail"), Col("Fail"), Col("Warning"), Col("Pass") };
             foreach (var t in new[] { Tuple.Create(r.Score + "/100", s.T("Score", "الدرجة")), Tuple.Create(r.Fail.ToString(), s.T("Failed", "فاشلة")), Tuple.Create(r.Warn.ToString(), s.T("Warnings", "تحذيرات")),
-                Tuple.Create(r.Pass.ToString(), s.T("Passed", "سليمة")), Tuple.Create(r.NcaPct + "%", "NCA ECC"), Tuple.Create(r.CisPct + "%", "CIS v8") })
-                b.Append("<div class=\"t\"><b><bdi>" + H(t.Item1) + "</bdi></b>" + H(t.Item2) + "</div>");
+                Tuple.Create(r.Pass.ToString(), s.T("Passed", "سليمة")), Tuple.Create(r.NcaPct + "%", "NCA ECC"), Tuple.Create(r.CisPct + "%", "CIS v8") }) {
+                b.Append("<div class=\"t\"><b" + (n < tileCol.Length ? " style=\"color:" + tileCol[n] + "\"" : "") + "><bdi>" + H(t.Item1) + "</bdi></b>" + H(t.Item2) + "</div>"); n++; }
             b.Append("</div><p class=\"m\">" + H(s.T("Indicative mapping - formal compliance requires a qualified assessor.", "ربط استرشادي - الامتثال الرسمي يحتاج مقيّم معتمد.")) + "</p>");
             if (r.Comparison != null)
             {
@@ -40,7 +44,7 @@ namespace SecuLens
             b.Append("<h2>" + H(s.T("Issues and how to fix them", "المشاكل وطريقة حلها")) + " (" + issues.Count + ")</h2>");
             foreach (var f in issues)
             {
-                b.Append("<div class=\"c\" style=\"border-inline-start-color:" + Col(f.Status) + "\"><h3>" + H(s.D(f.Check)) + "</h3><div class=\"m\"><b style=\"color:" + Col(f.Status) + "\">" + H(s.Status(f.Status)) + "</b> &middot; " + H(s.Cat(f.Category)) + " &middot; " + H(s.D(f.Severity)) + "</div><p>" + H(s.D(f.Detail)) + "</p>");
+                b.Append("<div class=\"c\" style=\"border-inline-start-color:" + (f.Status == "Warning" ? "#e8a814" : Col(f.Status)) + "\"><h3>" + H(s.D(f.Check)) + "</h3><div class=\"m\"><b style=\"color:" + Col(f.Status) + "\">" + H(s.Status(f.Status)) + "</b> &middot; " + H(s.Cat(f.Category)) + " &middot; " + H(s.D(f.Severity)) + "</div><p>" + H(s.D(f.Detail)) + "</p>");
                 if (f.RootCause.Length > 0) b.Append("<div class=\"l\">" + H(s.T("Root cause", "السبب الجذري")) + "</div><p>" + H(s.D(f.RootCause)) + "</p>");
                 if (f.Evidence.Count > 0) b.Append("<div class=\"l\">" + H(s.T("Evidence", "الأدلة")) + "</div><ul>" + string.Join("", f.Evidence.Take(8).Select(x => "<li>" + H(s.D(x)) + "</li>").ToArray()) + "</ul>");
                 if (f.Why.Length > 0) b.Append("<div class=\"l\">" + H(s.T("Why it matters", "لماذا هذا مهم")) + "</div><p>" + H(s.D(f.Why)) + "</p>");

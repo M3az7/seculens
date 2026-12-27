@@ -299,6 +299,7 @@ namespace SecuLens
             @"Not enabled.", @"غير مفعّل.",
             @"Joined to: {}", @"مرتبط بـ: {}",
             @"Device is not joined to Entra ID or a domain (local accounts only).", @"الجهاز غير مرتبط بـ Entra ID أو نطاق (حسابات محلية فقط).",
+            @"A Windows Hello PIN is set up for this user.", @"رمز PIN في Windows Hello مُعدّ لهذا المستخدم.",
             @"Windows Hello for Business is set up for this user.", @"Windows Hello for Business مُعدّ لهذا المستخدم.",
             @"Windows Hello (PIN/biometric, phishing-resistant MFA) not set up for this user.", @"Windows Hello (رمز PIN أو بصمة، مصادقة مقاومة للتصيّد) غير مُعدّ لهذا المستخدم.",
             @"EDR installed but not running: {}", @"يوجد EDR مثبّت لكنه لا يعمل: {}",
@@ -963,7 +964,8 @@ namespace SecuLens
             @"ramGB", @"الذاكرة (GB)",
             @"biosVersion", @"إصدار BIOS",
             @"serialNumber", @"الرقم التسلسلي",
-            @"ranAsAdmin", @"الفحص بصلاحيات مدير"
+            @"ranAsAdmin", @"الفحص بصلاحيات مدير",
+            @"adminAccount", @"حساب المدير المستخدم"
         };
     }
 }

@@ -23,17 +23,19 @@ param(
     [string]$ReportLabel = '',
     [switch]$NoOpen,
     [switch]$Yes,
-    [switch]$SkipFileScan
+    [switch]$SkipFileScan,
+    [ValidateSet('Dark','Light')][string]$Theme = 'Dark',   # starting colours of the HTML report
+    [string]$TargetSid = ''                                  # Windows user whose settings are checked (default: the signed-in user)
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.0.0'
+$AgentVersion = '1.0.1'
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 
 # ---------------------------------------------------------------- consent
 Write-Host ''
-Write-Host "  SecuLens v$AgentVersion" -ForegroundColor Red
+Write-Host "  SecuLens v$AgentVersion" -ForegroundColor Cyan
 Write-Host ''
 Write-Host '  This tool performs READ-ONLY security checks on this computer.'
 Write-Host '  It changes no settings and saves the report on this computer only.'
@@ -82,6 +84,47 @@ function Get-RegValue($Path, $Name) {
     try { (Get-ItemProperty -Path $Path -Name $Name -ErrorAction Stop).$Name } catch { $null }
 }
 
+# ---------------------------------------------------------------- whose settings are checked
+# When a standard user approves the administrator prompt with ANOTHER account, this script runs as that administrator.
+# Browsers, folders and per-user settings must still be read from the person who is signed in, not from the administrator.
+function Get-UserContext([string]$Sid) {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $own = [pscustomobject]@{
+        Sid = $me.User.Value; Name = "$env:USERDOMAIN\$env:USERNAME"; Other = $false; Hive = 'HKCU:'; Home = $env:USERPROFILE; Local = $env:LOCALAPPDATA
+        Desktop = [Environment]::GetFolderPath('Desktop'); Documents = [Environment]::GetFolderPath('MyDocuments'); Startup = [Environment]::GetFolderPath('Startup')
+    }
+    if ($Sid -notmatch '^S-1-(5-21|12-1)(-\d+)+$' -or $Sid -eq $own.Sid) { return $own }
+    $hive = "Registry::HKEY_USERS\$Sid"
+    $prof = Get-RegValue "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$Sid" 'ProfileImagePath'
+    if (-not $prof -or -not (Test-Path -LiteralPath $prof) -or -not (Test-Path "$hive\Software")) { return $own }
+    $name = try { (New-Object Security.Principal.SecurityIdentifier($Sid)).Translate([Security.Principal.NTAccount]).Value } catch { Split-Path $prof -Leaf }
+    $sf = Get-Item "$hive\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" -ErrorAction SilentlyContinue
+    $dir = { param($value, $default)
+        $v = if ($sf) { [string]$sf.GetValue($value, '', 'DoNotExpandEnvironmentNames') } else { '' }
+        if (-not $v) { return "$prof\$default" }
+        # expand by hand: the variables of this process belong to the administrator
+        $v = $v -replace '%USERPROFILE%', $prof.Replace('$', '$$') -replace '%APPDATA%', "$prof\AppData\Roaming".Replace('$', '$$')
+        [Environment]::ExpandEnvironmentVariables($v)
+    }
+    [pscustomobject]@{
+        Sid = $Sid; Name = $name; Other = $true; Hive = $hive; Home = $prof; Local = "$prof\AppData\Local"
+        Desktop = (& $dir 'Desktop' 'Desktop'); Documents = (& $dir 'Personal' 'Documents'); Startup = (& $dir 'Startup' 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup')
+    }
+}
+
+function Get-SignedInSid {
+    # the desktop (explorer.exe) of this session belongs to the person using the computer
+    try {
+        $session = (Get-Process -Id $PID).SessionId
+        $ex = Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$session" -ErrorAction Stop | Sort-Object CreationDate | Select-Object -First 1
+        if ($ex) { [string](Invoke-CimMethod -InputObject $ex -MethodName GetOwnerSid -ErrorAction Stop).Sid } else { '' }
+    } catch { '' }
+}
+
+$Person = Get-UserContext $(if ($TargetSid) { $TargetSid } else { Get-SignedInSid })
+$Hkcu = $Person.Hive
+if ($Person.Other -and -not $PSBoundParameters.ContainsKey('OutputDir')) { $OutputDir = $Person.Desktop }
+
 # ---------------------------------------------------------------- system info
 $os  = Get-CimInstance Win32_OperatingSystem
 $cs  = Get-CimInstance Win32_ComputerSystem
@@ -91,7 +134,7 @@ $ntVer = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 
 $SystemInfo = [ordered]@{
     computerName   = $env:COMPUTERNAME
-    userName       = "$env:USERDOMAIN\$env:USERNAME"
+    userName       = $Person.Name
     domainJoined   = [bool]$cs.PartOfDomain
     domain         = $cs.Domain
     osName         = $os.Caption
@@ -109,6 +152,7 @@ $SystemInfo = [ordered]@{
     serialNumber   = $bios.SerialNumber
     ranAsAdmin     = $isAdmin
 }
+if ($Person.Other) { $SystemInfo['adminAccount'] = "$env:USERDOMAIN\$env:USERNAME" }
 
 # ================================================================= CHECKS
 
@@ -267,7 +311,8 @@ Invoke-Check 'Accounts' 'Local administrators' {
 }
 
 Invoke-Check 'Accounts' 'Current user privileges' {
-    if ($isAdmin) { Add-Finding 'Accounts' 'Daily account is admin' 'Info' 'The current user is a local administrator.' 'Use a standard account for daily work and a separate admin account.' 'Low' }
+    $userIsAdmin = if ($Person.Other) { @(Get-LocalGroupMember -SID 'S-1-5-32-544' | ForEach-Object { $_.SID.Value }) -contains $Person.Sid } else { $isAdmin }
+    if ($userIsAdmin) { Add-Finding 'Accounts' 'Daily account is admin' 'Info' 'The current user is a local administrator.' 'Use a standard account for daily work and a separate admin account.' 'Low' }
 }
 
 Invoke-Check 'Accounts' 'Guest account' {
@@ -287,8 +332,8 @@ Invoke-Check 'Accounts' 'Password policy' {
 }
 
 Invoke-Check 'Accounts' 'Screen lock' {
-    $to = Get-RegValue 'HKCU:\Control Panel\Desktop' 'ScreenSaveTimeOut'
-    $sec = Get-RegValue 'HKCU:\Control Panel\Desktop' 'ScreenSaverIsSecure'
+    $to = Get-RegValue "$Hkcu\Control Panel\Desktop" 'ScreenSaveTimeOut'
+    $sec = Get-RegValue "$Hkcu\Control Panel\Desktop" 'ScreenSaverIsSecure'
     $pol = Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'InactivityTimeoutSecs'
     if ($pol -and [int]$pol -le 900) { Add-Finding 'Accounts' 'Screen lock' 'Pass' "Machine inactivity limit: $pol seconds." }
     elseif ($to -and $sec -eq '1' -and [int]$to -le 900) { Add-Finding 'Accounts' 'Screen lock' 'Pass' "Locks after $to seconds." }
@@ -367,7 +412,7 @@ Invoke-Check 'Hardening' 'Startup programs' {
 Invoke-Check 'Software' 'Installed software' {
     $paths = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
              'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
-             'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+             "$Hkcu\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
     $apps = Get-ItemProperty $paths -ErrorAction SilentlyContinue | Where-Object DisplayName |
         Select-Object DisplayName, DisplayVersion, Publisher -Unique
     $script:InstalledSoftware = $apps | Sort-Object DisplayName |
@@ -398,10 +443,10 @@ Invoke-Check 'Encryption' 'BitLocker on data drives' {
 $BrowserBaseline = @{ 'Google Chrome' = 140; 'Microsoft Edge' = 140; 'Mozilla Firefox' = 140; 'Brave' = 140 }
 Invoke-Check 'Browsers' 'Browser versions' {
     $exes = @{
-        'Google Chrome'  = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe")
+        'Google Chrome'  = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$($Person.Local)\Google\Chrome\Application\chrome.exe")
         'Microsoft Edge' = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")
         'Mozilla Firefox'= @("$env:ProgramFiles\Mozilla Firefox\firefox.exe", "${env:ProgramFiles(x86)}\Mozilla Firefox\firefox.exe")
-        'Brave'          = @("$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe")
+        'Brave'          = @("$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe", "$($Person.Local)\BraveSoftware\Brave-Browser\Application\brave.exe")
     }
     $found = $false
     foreach ($name in $exes.Keys) {
@@ -477,7 +522,10 @@ Invoke-Check 'Identity' 'Device join and Windows Hello' {
     $join = @(); if ($aad -eq 'YES') { $join += 'Entra ID' }; if ($dom -eq 'YES') { $join += 'AD domain' }
     if ($join) { Add-Finding 'Identity' 'Centrally managed identity' 'Pass' ("Joined to: " + ($join -join ' + ')) }
     else { Add-Finding 'Identity' 'Centrally managed identity' 'Warning' 'Device is not joined to Entra ID or a domain (local accounts only).' 'Manage devices centrally (Entra ID / Intune) to enforce MFA and policies.' 'Medium' }
-    if ($ngc -eq 'YES') { Add-Finding 'Identity' 'Windows Hello / MFA sign-in' 'Pass' 'Windows Hello for Business is set up for this user.' }
+    # dsregcmd describes the administrator account; for the signed-in user read the PIN registration instead
+    if ($Person.Other) { $ngc = if ((Get-RegValue "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{D6886603-9D2F-4EB2-B667-1971041FA96B}\$($Person.Sid)" 'LogonCredsAvailable') -eq 1) { 'PIN' } else { 'NO' } }
+    if ($ngc -eq 'PIN') { Add-Finding 'Identity' 'Windows Hello / MFA sign-in' 'Pass' 'A Windows Hello PIN is set up for this user.' }
+    elseif ($ngc -eq 'YES') { Add-Finding 'Identity' 'Windows Hello / MFA sign-in' 'Pass' 'Windows Hello for Business is set up for this user.' }
     else { Add-Finding 'Identity' 'Windows Hello / MFA sign-in' 'Warning' 'Windows Hello (PIN/biometric, phishing-resistant MFA) not set up for this user.' 'Enable Windows Hello for Business or another MFA method.' 'Medium' }
 }
 
@@ -594,8 +642,8 @@ Invoke-Check 'Accounts' 'LAPS' {
 Invoke-Check 'Office' 'Office macros from the internet' {
     $apps = 'word','excel','powerpoint'
     $res = foreach ($a in $apps) {
-        $v = Get-RegValue "HKCU:\Software\Policies\Microsoft\Office\16.0\$a\Security" 'blockcontentexecutionfrominternet'
-        $w = Get-RegValue "HKCU:\Software\Policies\Microsoft\Office\16.0\$a\Security" 'vbawarnings'
+        $v = Get-RegValue "$Hkcu\Software\Policies\Microsoft\Office\16.0\$a\Security" 'blockcontentexecutionfrominternet'
+        $w = Get-RegValue "$Hkcu\Software\Policies\Microsoft\Office\16.0\$a\Security" 'vbawarnings'
         [pscustomobject]@{ app = $a; block = $v; warn = $w }
     }
     $weak = $res | Where-Object { $_.block -eq 0 -or $_.warn -eq 1 }
@@ -700,12 +748,12 @@ Invoke-Check 'Compromise' 'Suspicious scheduled tasks' {
 
 Invoke-Check 'Compromise' 'Suspicious autorun entries' {
     $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce',
-            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', "$Hkcu\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "$Hkcu\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"
     $entries = foreach ($k in $keys) {
         $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
-        if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { [pscustomobject]@{ Where = $k; Name = $_.Name; Cmd = [string]$_.Value } } }
+        if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { [pscustomobject]@{ Where = $k.Replace($Hkcu, 'HKCU:'); Name = $_.Name; Cmd = [string]$_.Value } } }
     }
-    foreach ($dir in @([Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup'))) {
+    foreach ($dir in @($Person.Startup, [Environment]::GetFolderPath('CommonStartup'))) {
         Get-ChildItem $dir -File -ErrorAction SilentlyContinue | Where-Object Name -ne 'desktop.ini' | ForEach-Object { $entries += [pscustomobject]@{ Where = 'Startup folder'; Name = $_.Name; Cmd = $_.FullName } }
     }
     $bad = foreach ($e in $entries) {
@@ -731,7 +779,7 @@ Invoke-Check 'Compromise' 'Hosts file' {
 }
 
 Invoke-Check 'Compromise' 'Proxy and DNS settings' {
-    $ie = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+    $ie = Get-ItemProperty "$Hkcu\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -ErrorAction SilentlyContinue
     $ev = @(); $flag = $false
     if ($ie.ProxyEnable -eq 1) { $ev += "User proxy enabled: $($ie.ProxyServer)"; $flag = $true }
     if ($ie.AutoConfigURL) { $ev += "Proxy auto-config (PAC) script: $($ie.AutoConfigURL)"; $flag = $true }
@@ -750,7 +798,10 @@ Invoke-Check 'Compromise' 'Proxy and DNS settings' {
 Invoke-Check 'Compromise' 'Untrusted root certificates' {
     $knownBad = '(?i)superfish|edellroot|dsdtestprovider|privdog|komodia|fiddler|portswigger|burp|mitmproxy|charles proxy|zscaler test'
     $lm = @(Get-ChildItem Cert:\LocalMachine\Root -ErrorAction SilentlyContinue)
-    $cu = @(Get-ChildItem Cert:\CurrentUser\Root -ErrorAction SilentlyContinue)
+    $cu = if ($Person.Other) {
+        @(Get-ChildItem "$Hkcu\Software\Microsoft\SystemCertificates\Root\Certificates" -ErrorAction SilentlyContinue | ForEach-Object {
+            try { New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (, [byte[]]$_.GetValue('Blob')) } catch { } })
+    } else { @(Get-ChildItem Cert:\CurrentUser\Root -ErrorAction SilentlyContinue) }
     $all = $lm + $cu
     $bad = @($all | Where-Object { $_.Subject -match $knownBad -or $_.Issuer -match $knownBad -or $_.HasPrivateKey })
     $lmThumbs = $lm.Thumbprint
@@ -773,9 +824,9 @@ Invoke-Check 'Compromise' 'Malware detections' {
 # ================================================================= RANSOMWARE RESILIENCE
 Invoke-Check 'Ransomware' 'Backups' {
     $ev = @(); $ok = $false
-    $docs = [Environment]::GetFolderPath('MyDocuments'); $desk = [Environment]::GetFolderPath('Desktop')
+    $docs = $Person.Documents; $desk = $Person.Desktop
     if ($docs -match '\\OneDrive' -or $desk -match '\\OneDrive') { $ok = $true; $ev += "OneDrive protects Desktop/Documents (Known Folder Move): $docs" }
-    $fh = Test-Path "$env:LOCALAPPDATA\Microsoft\Windows\FileHistory\Configuration\Config1.xml"
+    $fh = Test-Path "$($Person.Local)\Microsoft\Windows\FileHistory\Configuration\Config1.xml"
     if ($fh) { $ok = $true; $ev += 'File History is configured.' }
     $vss = @(Get-CimInstance Win32_ShadowCopy -ErrorAction SilentlyContinue)
     if ($vss) { $ev += "$($vss.Count) shadow copy snapshot(s); newest $(([Management.ManagementDateTimeConverter]::ToDateTime(($vss | Sort-Object InstallDate -Descending)[0].InstallDate)).ToString('yyyy-MM-dd'))." } else { $ev += 'No Volume Shadow Copy snapshots.' }
@@ -872,7 +923,7 @@ Invoke-Check 'Firewall' 'Inbound allow-any rules' {
 
 # ================================================================= BROWSER EXTENSIONS
 Invoke-Check 'Browsers' 'Browser extensions' {
-    $roots = @{ 'Chrome' = "$env:LOCALAPPDATA\Google\Chrome\User Data"; 'Edge' = "$env:LOCALAPPDATA\Microsoft\Edge\User Data"; 'Brave' = "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data" }
+    $roots = @{ 'Chrome' = "$($Person.Local)\Google\Chrome\User Data"; 'Edge' = "$($Person.Local)\Microsoft\Edge\User Data"; 'Brave' = "$($Person.Local)\BraveSoftware\Brave-Browser\User Data" }
     $riskyPerms = '^(<all_urls>|\*://\*/\*|https?://\*/\*|cookies|webRequest|webRequestBlocking|debugger|nativeMessaging|proxy|management|clipboardRead|declarativeNetRequestWithHostAccess|scripting)$'
     $list = @(); $risky = @(); $side = @()
     # widely used, reputable extensions (broad permissions are expected for what they do)
@@ -929,7 +980,7 @@ Invoke-Check 'Compromise' 'Activators and tweak tools' {
     Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $pat -or $_.PathName -match $pat } | ForEach-Object { $ev += "Service: $($_.Name) -> $($_.PathName)" }
     Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -match $pat -or (@($_.Actions | ForEach-Object Execute) -join ' ') -match $pat } | ForEach-Object { $ev += "Scheduled task: $($_.TaskPath)$($_.TaskName)" }
     foreach ($d in "$env:SystemRoot\KMSAutoS", "$env:ProgramData\KMSAutoS", "$env:ProgramData\KMSAuto", "$env:SystemRoot\AAct_Tools", "${env:ProgramFiles}\KMSpico") { if (Test-Path $d) { $ev += "Folder: $d" } }
-    foreach ($d in @([Environment]::GetFolderPath('Desktop'), "$env:USERPROFILE\Downloads")) {
+    foreach ($d in @($Person.Desktop, "$($Person.Home)\Downloads")) {
         Get-ChildItem $d -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $pat } | Select-Object -First 5 | ForEach-Object { $ev += "File: $($_.FullName)" }
     }
     $kms = (Get-CimInstance SoftwareLicensingService -ErrorAction SilentlyContinue).KeyManagementServiceMachine
@@ -941,7 +992,7 @@ Invoke-Check 'Compromise' 'Activators and tweak tools' {
 # ---- Secret files left in user folders (names only - contents are never read)
 Invoke-Check 'Data' 'Exposed secret files' {
     if ($SkipFileScan) { Add-Finding 'Data' 'Exposed secret files' 'Info' 'Skipped at the user''s request.'; return }
-    $roots = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('MyDocuments'), "$env:USERPROFILE\Downloads") | Select-Object -Unique
+    $roots = @($Person.Desktop, $Person.Documents, "$($Person.Home)\Downloads") | Select-Object -Unique
     $namePat = '(?i)(^\.env(\..+)?$|\.pem$|\.ppk$|\.pfx$|\.p12$|^id_(rsa|dsa|ecdsa|ed25519)$|password|passwd|credential|secret|api[_-]?key|_key(\.txt)?$|^wallet\.dat$|\.kdbx$)'
     $hits = @(); $n = 0
     foreach ($r in $roots) {
@@ -1081,7 +1132,7 @@ Invoke-Check 'Updates' 'BIOS / firmware age' {
 
 # ---- Browser Safe Browsing
 Invoke-Check 'Browsers' 'Browser Safe Browsing' {
-    $roots = @{ 'Chrome' = "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Preferences"; 'Edge' = "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Default\Preferences"; 'Brave' = "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data\Default\Preferences" }
+    $roots = @{ 'Chrome' = "$($Person.Local)\Google\Chrome\User Data\Default\Preferences"; 'Edge' = "$($Person.Local)\Microsoft\Edge\User Data\Default\Preferences"; 'Brave' = "$($Person.Local)\BraveSoftware\Brave-Browser\User Data\Default\Preferences" }
     $ev = @(); $off = @()
     foreach ($b in $roots.Keys) {
         if (-not (Test-Path $roots[$b])) { continue }
@@ -1100,7 +1151,7 @@ Invoke-Check 'Browsers' 'Browser Safe Browsing' {
 
 # ---- Personal cloud sync on a managed device
 Invoke-Check 'Data' 'Personal cloud sync' {
-    $personal = Test-Path 'HKCU:\Software\Microsoft\OneDrive\Accounts\Personal'
+    $personal = Test-Path "$Hkcu\Software\Microsoft\OneDrive\Accounts\Personal"
     $managed = $SystemInfo.domainJoined -or ((dsregcmd /status 2>$null) -match 'AzureAdJoined\s*:\s*YES')
     $other = @($script:InstalledSoftware | Where-Object { $_.name -match '(?i)^Dropbox|Google Drive|MEGAsync|pCloud' } | ForEach-Object name)
     $ev = @(); if ($personal) { $ev += 'A personal OneDrive account is signed in.' }; if ($other) { $ev += "Other personal sync apps: $($other -join ', ')" }
@@ -1177,14 +1228,14 @@ Invoke-Check 'Compromise' 'Antivirus tampering events' {
 
 # ---- Remote-control software (installed, running or set to start unattended)
 Invoke-Check 'Network' 'Remote access tools' {
-    $rx = '(?i)AnyDesk|TeamViewer|UltraViewer|RustDesk|RealVNC|TightVNC|UltraVNC|VNC Server|ScreenConnect|ConnectWise Control|Splashtop|Ammyy|RemotePC|Supremo|LogMeIn|GoTo Resolve|Zoho Assist|Atera|NinjaRMM|NinjaOne|Action1|Mesh ?Agent|DWService|Radmin|Chrome Remote Desktop|Parsec|HopToDesk|Getscreen|AweSun|ToDesk|Sunlogin'
+    $rx = '(?i)AnyDesk|TeamViewer|UltraViewer|RustDesk|RealVNC|TightVNC|UltraVNC|VNC Server|ScreenConnect|ConnectWise Control|Splashtop|Ammyy|RemotePC|Supremo|LogMeIn|GoTo Resolve|Zoho Assist|Atera|NinjaRMM|NinjaOne|Action1|Mesh ?Agent|DWService|Radmin|Chrome Remote Desktop|Parsec|HopToDesk|Getscreen|AweSun|ToDesk|Sunlogin|Unified ?Remote'
     $ev = @(); $unattended = @(); $portable = @()
     foreach ($a in @($script:InstalledSoftware | Where-Object { $_.name -match $rx })) { $ev += "Installed: $($a.name) $($a.version)" }
     foreach ($s in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { "$($_.Name) $($_.DisplayName) $($_.PathName)" -match $rx })) {
         $line = "Service: $($s.DisplayName) (start: $($s.StartMode), state: $($s.State))"
         $ev += $line; if ($s.StartMode -eq 'Auto') { $unattended += $line }
     }
-    $prx = '(?i)^(AnyDesk|TeamViewer|rustdesk|UltraViewer.*|ScreenConnect.*|SRService|SRManager|AA_v3|Ammyy.*|RemotePC.*|Supremo.*|LogMeIn.*|meshagent|rserver3|remoting_host|parsecd|HopToDesk|ToDesk|SunloginClient|AweSun|Getscreen.*)$'
+    $prx = '(?i)^(AnyDesk|TeamViewer|rustdesk|UltraViewer.*|ScreenConnect.*|SRService|SRManager|AA_v3|Ammyy.*|RemotePC.*|Supremo.*|LogMeIn.*|meshagent|rserver3|remoting_host|parsecd|HopToDesk|ToDesk|SunloginClient|AweSun|Getscreen.*|RemoteServerWin)$'
     foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match $prx })) {
         $path = try { $p.Path } catch { '' }
         $line = "Running: $($p.ProcessName) $path"
@@ -1248,7 +1299,7 @@ Invoke-Check 'Hardening' 'Windows Script Host' {
 # ---- Any user can install MSI packages as SYSTEM
 Invoke-Check 'Hardening' 'AlwaysInstallElevated' {
     $m = Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer' 'AlwaysInstallElevated'
-    $u = Get-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Installer' 'AlwaysInstallElevated'
+    $u = Get-RegValue "$Hkcu\SOFTWARE\Policies\Microsoft\Windows\Installer" 'AlwaysInstallElevated'
     $ev = @("Machine policy: $m", "User policy: $u")
     if ($m -eq 1 -and $u -eq 1) { Add-Finding 'Hardening' 'AlwaysInstallElevated' 'Fail' 'Any user can install an .msi package with SYSTEM rights - a one-step privilege escalation.' 'Set "Always install with elevated privileges" to Disabled in both Computer and User policy.' 'High' -Evidence $ev }
     elseif ($m -eq 1 -or $u -eq 1) { Add-Finding 'Hardening' 'AlwaysInstallElevated' 'Warning' 'AlwaysInstallElevated is set in one policy hive.' 'Remove it from both policies.' 'Low' -Evidence $ev }
@@ -1447,7 +1498,7 @@ Invoke-Check 'Compromise' 'Office startup add-ins' {
             Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '(?i)\.(dotm|dot|xlam|xla|xlsm|xlsb|xll|wll|ppam)$' } | ForEach-Object { $items += "$($_.FullName) ($($_.LastWriteTime.ToString('yyyy-MM-dd')))" }
         }
     }
-    foreach ($v in @(Get-ChildItem 'HKCU:\Software\Microsoft\Office' -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty "$($_.PSPath)\Excel\Options" -ErrorAction SilentlyContinue })) {
+    foreach ($v in @(Get-ChildItem "$Hkcu\Software\Microsoft\Office" -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty "$($_.PSPath)\Excel\Options" -ErrorAction SilentlyContinue })) {
         $v.PSObject.Properties | Where-Object { $_.Name -match '^OPEN\d*$' } | ForEach-Object { $items += "Excel auto-open add-in: $($_.Value)" }
     }
     if ($items) { Add-Finding 'Compromise' 'Office startup add-ins' 'Warning' "$($items.Count) add-in(s) load automatically every time Word/Excel starts." 'Keep only add-ins IT installed; delete unknown files (attackers use them to rerun macros).' 'Medium' -Evidence $items }
@@ -1458,7 +1509,7 @@ Invoke-Check 'Compromise' 'Office startup add-ins' {
 Invoke-Check 'Browsers' 'Browser hijack policies' {
     $ev = @()
     foreach ($hive in 'HKLM','HKCU') { foreach ($b in @{ 'Google\Chrome' = 'Chrome'; 'Microsoft\Edge' = 'Edge'; 'BraveSoftware\Brave' = 'Brave' }.GetEnumerator()) {
-        $k = "$($hive):\SOFTWARE\Policies\$($b.Key)"
+        $k = "$(if ($hive -eq 'HKCU') { $Hkcu } else { 'HKLM:' })\SOFTWARE\Policies\$($b.Key)"
         if (-not (Test-Path $k)) { continue }
         $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
         foreach ($n in 'DefaultSearchProviderSearchURL','HomepageLocation','ProxyServer','ProxyPacUrl','NewTabPageLocation') { if ($p.$n) { $ev += "$($b.Value) ($hive): $n = $($p.$n)" } }
@@ -1584,7 +1635,7 @@ Invoke-Check 'Updates' 'System drive free space' {
 # ---- Developer mode and Windows Subsystem for Linux
 Invoke-Check 'Hardening' 'Developer mode and WSL' {
     $dev = Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' 'AllowDevelopmentWithoutDevLicense'
-    $wsl = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue | ForEach-Object { (Get-ItemProperty $_.PSPath).DistributionName } | Where-Object { $_ })
+    $wsl = @(Get-ChildItem "$Hkcu\Software\Microsoft\Windows\CurrentVersion\Lxss" -ErrorAction SilentlyContinue | ForEach-Object { (Get-ItemProperty $_.PSPath).DistributionName } | Where-Object { $_ })
     $ev = @("Developer mode: $(if ($dev -eq 1) { 'ON' } else { 'off' })", "WSL distributions: $(if ($wsl) { $wsl -join ', ' } else { 'none' })")
     if ($dev -eq 1) { Add-Finding 'Hardening' 'Developer mode and WSL' 'Warning' 'Developer mode is on - unsigned apps can be side-loaded.' 'Turn it off unless this is a developer machine: Settings > System > For developers.' 'Low' -Evidence $ev }
     elseif ($wsl) { Add-Finding 'Hardening' 'Developer mode and WSL' 'Info' "Linux (WSL) is installed: $($wsl -join ', '). Most antivirus/EDR products see little of what runs inside it." -Evidence $ev }
@@ -1604,7 +1655,7 @@ Invoke-Check 'Hardening' 'Application control' {
 Invoke-Check 'Data' 'Windows Recall' {
     $feat = try { (Get-WindowsOptionalFeature -Online -FeatureName Recall -ErrorAction Stop).State } catch { $null }
     if (-not $feat) { Add-Finding 'Data' 'Windows Recall' 'Info' 'Windows Recall is not available on this device.'; return }
-    $pol = @((Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis'), (Get-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis'))
+    $pol = @((Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis'), (Get-RegValue "$Hkcu\SOFTWARE\Policies\Microsoft\Windows\WindowsAI" 'DisableAIDataAnalysis'))
     $ev = @("Recall feature: $feat", "Snapshot policy (DisableAIDataAnalysis): $($pol -join ' / ')")
     if ($feat -eq 'Enabled' -and $pol -notcontains 1) { Add-Finding 'Data' 'Windows Recall' 'Warning' 'Windows Recall can save screenshots of everything shown on screen, including sensitive data.' 'Business PCs: set the policy "Turn off saving snapshots for Windows" (DisableAIDataAnalysis = 1) or remove the Recall feature.' 'Low' -Evidence $ev }
     else { Add-Finding 'Data' 'Windows Recall' 'Pass' 'Recall snapshots are off.' -Evidence $ev }
@@ -2219,7 +2270,9 @@ $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 function HtmlEnc($s) { [System.Net.WebUtility]::HtmlEncode([string]$s) }
 
-$statusColor = @{ Pass = '#2E9E5B'; Warning = '#E0A100'; Fail = '#C8102E'; Info = '#6B6B6B'; Error = '#6B6B6B' }
+# colours are CSS variables so the report follows the dark or light theme; *-fill colours are for labels
+$statusColor = @{ Pass = 'var(--ok-fill)'; Warning = 'var(--warn-fill)'; Fail = 'var(--bad-fill)'; Info = 'var(--info-fill)'; Error = 'var(--info-fill)' }
+$pill = $statusColor.Clone(); $pill.Warning += ';color:#1A1D1F'   # amber needs dark text
 $order = @{ Fail = 0; Warning = 1; Error = 2; Info = 3; Pass = 4 }
 $sevRank = @{ Critical = 4; High = 3; Medium = 2; Low = 1; None = 0 }
 $issues = @($Findings | Where-Object { $_.status -in 'Fail','Warning' } |
@@ -2228,7 +2281,7 @@ $issues = @($Findings | Where-Object { $_.status -in 'Fail','Warning' } |
 # Top priorities: highest impact first
 $prioHtml = (($issues | Select-Object -First 5) | ForEach-Object -Begin { $i = 0 } -Process {
     $i++
-    "<li><b>$(HtmlEnc $_.check)</b> <span class='pill' style='background:$($statusColor[$_.status])'>$(HtmlEnc $_.severity)</span>" +
+    "<li><b>$(HtmlEnc $_.check)</b> <span class='pill' style='background:$($pill[$_.status])'>$(HtmlEnc $_.severity)</span>" +
     "<div class='muted'>$(HtmlEnc $(if ($_.rootCause) { $_.rootCause } else { $_.detail }))</div></li>"
 }) -join "`n"
 
@@ -2244,13 +2297,13 @@ $cardsHtml = ($issues | ForEach-Object {
     $ref = if ($f.reference) { "<div class='muted' style='margin-top:10px'>Reference: $(HtmlEnc $f.reference)</div>" } else { '' }
     $ctl = if (@($f.controls.ncaEcc).Count) { "<span class='muted'>NCA ECC $((@($f.controls.ncaEcc)) -join ', ') &middot; CIS v8 $((@($f.controls.cis)) -join ', ')</span>" } else { '' }
     "<div class='fcard' style='border-left-color:$($statusColor[$f.status])'>" +
-    "<div class='fhead'><span class='pill' style='background:$($statusColor[$f.status])'>$($f.status)</span> <b>$(HtmlEnc $f.check)</b>" +
+    "<div class='fhead'><span class='pill' style='background:$($pill[$f.status])'>$($f.status)</span> <b>$(HtmlEnc $f.check)</b>" +
     "<span class='muted' style='margin-left:auto'>$(HtmlEnc $f.category) &middot; $(HtmlEnc $f.severity)</span></div>" +
     "<p class='found'>$(HtmlEnc $f.detail)</p>$rc$ev$why$fix$ver$ref<div style='margin-top:8px'>$ctl</div></div>"
 }) -join "`n"
 
 $passHtml = (($Findings | Where-Object { $_.status -in 'Pass','Info','Error' } | Sort-Object category) | ForEach-Object {
-    "<tr><td><span class='pill' style='background:$($statusColor[$_.status])'>$($_.status)</span></td><td>$(HtmlEnc $_.category)</td>" +
+    "<tr><td><span class='pill' style='background:$($pill[$_.status])'>$($_.status)</span></td><td>$(HtmlEnc $_.category)</td>" +
     "<td><b>$(HtmlEnc $_.check)</b><div class='muted'>$(HtmlEnc $_.detail)</div>" +
     $(if (@($_.evidence).Count) { "<div class='muted'>" + ((@($_.evidence) | ForEach-Object { HtmlEnc $_ }) -join '<br>') + "</div>" }) + "</td></tr>"
 }) -join "`n"
@@ -2259,15 +2312,15 @@ $sysHtml = ($SystemInfo.GetEnumerator() | ForEach-Object { "<div><span class='mu
 $ctlHtml = foreach ($k in 'ncaEcc','cis') {
     $label = if ($k -eq 'ncaEcc') { 'NCA ECC (indicative)' } else { 'CIS Controls v8' }
     $chips = ($Compliance[$k].controls | ForEach-Object {
-        $col = switch ($_.status) { 'compliant' { '#2E9E5B' } 'partial' { '#B07A00' } default { '#C8102E' } }
+        $col = switch ($_.status) { 'compliant' { 'var(--ok-fill)' } 'partial' { $pill.Warning } default { 'var(--bad-fill)' } }
         "<span class='pill' title='$($_.pass) pass / $($_.warning) warning / $($_.fail) fail' style='background:$col;margin:2px;display:inline-block'>$($_.id) &middot; $($_.percent)%</span>" }) -join ''
-    "<div class='card'><b>$label</b><div class='score' style='font-size:40px;color:#fff'>$($Compliance[$k].percent)%</div>" +
+    "<div class='card'><b>$label</b><div class='score' style='font-size:40px;color:var(--strong)'>$($Compliance[$k].percent)%</div>" +
     "<div class='muted' style='text-align:center'>$($Compliance[$k].passed) compliant &middot; $($Compliance[$k].partial) partial &middot; $($Compliance[$k].nonCompliant) non-compliant (of $($Compliance[$k].total))</div><div style='margin-top:10px'>$chips</div></div>"
 }
 $cmpHtml = & {   # own scope
 if ($script:Comparison) {
     $cp = $script:Comparison
-    $d = $cp.scoreDelta; $dCol = if ($d -gt 0) { '#2E9E5B' } elseif ($d -lt 0) { '#C8102E' } else { '#9a9a9a' }
+    $d = $cp.scoreDelta; $dCol = if ($d -gt 0) { 'var(--ok)' } elseif ($d -lt 0) { 'var(--bad)' } else { 'var(--muted)' }
     $dTxt = if ($d -gt 0) { "+$d" } else { "$d" }
     $bDate = ([datetime]$cp.baseline.generated).ToString('yyyy-MM-dd HH:mm')
     # score trend (inline SVG)
@@ -2275,8 +2328,8 @@ if ($script:Comparison) {
     if ($h.Count -ge 2) {
         $svgW = 520; $svgH = 90; $step = $svgW / ($h.Count - 1)
         $pts = for ($i = 0; $i -lt $h.Count; $i++) { '{0:0},{1:0}' -f ($i * $step), ($svgH - 6 - ($svgH - 12) * [int]$h[$i].score / 100) }
-        $dots = for ($i = 0; $i -lt $h.Count; $i++) { $y = $svgH - 6 - ($svgH - 12) * [int]$h[$i].score / 100; "<circle cx='$('{0:0}' -f ($i * $step))' cy='$('{0:0}' -f $y)' r='4' fill='#2DD4BF'><title>$(([datetime]$h[$i].generated).ToString('yyyy-MM-dd')): $($h[$i].score)</title></circle>" }
-        $svg = "<svg viewBox='-8 0 536 $svgH' style='width:100%;height:$($svgH)px'><polyline points='$($pts -join ' ')' fill='none' stroke='#2DD4BF' stroke-width='2.5'/>$($dots -join '')</svg>"
+        $dots = for ($i = 0; $i -lt $h.Count; $i++) { $y = $svgH - 6 - ($svgH - 12) * [int]$h[$i].score / 100; "<circle cx='$('{0:0}' -f ($i * $step))' cy='$('{0:0}' -f $y)' r='4' style='fill:var(--accent)'><title>$(([datetime]$h[$i].generated).ToString('yyyy-MM-dd')): $($h[$i].score)</title></circle>" }
+        $svg = "<svg viewBox='-8 0 536 $svgH' style='width:100%;height:$($svgH)px'><polyline points='$($pts -join ' ')' fill='none' style='stroke:var(--accent)' stroke-width='2.5'/>$($dots -join '')</svg>"
     }
     function Get-CmpList($items, $col, $title, $fmt) {
         if (-not @($items).Count) { return '' }
@@ -2287,62 +2340,62 @@ if ($script:Comparison) {
     if ($cp.methodChanged) { $notes += 'The compliance calculation changed since the earlier scan (weighted per control from v3.0.2), so compliance percentages are not compared.' }
     if ($cp.adminMismatch) { $notes += 'One of the two scans ran without administrator rights, so some differences may come from limited access rather than real changes.' }
     if (@($cp.newChecks).Count) { $notes += "$(@($cp.newChecks).Count) check(s) did not exist in the earlier version and are shown as issues, not as new problems: $(HtmlEnc ((@($cp.newChecks) | Select-Object -First 8) -join ', '))." }
-    $lists = (Get-CmpList $cp.fixed '#2E9E5B' 'Fixed' { param($x) "$(HtmlEnc $x.check) <span class='muted'>($($x.from) &rarr; Pass)</span>" }) +
-             (Get-CmpList $cp.new '#C8102E' 'New problems' { param($x) "$(HtmlEnc $x.check) <span class='muted'>(Pass &rarr; $($x.to))</span>" }) +
-             (Get-CmpList $cp.worse '#C8102E' 'Got worse' { param($x) "$(HtmlEnc $x.check) <span class='muted'>($($x.from) &rarr; $($x.to))</span>" }) +
-             (Get-CmpList $cp.improved '#E0A100' 'Improved' { param($x) "$(HtmlEnc $x.check) <span class='muted'>($($x.from) &rarr; $($x.to))</span>" }) +
-             (Get-CmpList $cp.stillOpen '#9a9a9a' 'Still open' { param($x) "$(HtmlEnc $x.check) <span class='muted'>($($x.status), $($x.days) day(s))</span>" })
+    $lists = (Get-CmpList $cp.fixed 'var(--ok)' 'Fixed' { param($x) "$(HtmlEnc $x.check) <span class='muted'>($($x.from) &rarr; Pass)</span>" }) +
+             (Get-CmpList $cp.new 'var(--bad)' 'New problems' { param($x) "$(HtmlEnc $x.check) <span class='muted'>(Pass &rarr; $($x.to))</span>" }) +
+             (Get-CmpList $cp.worse 'var(--bad)' 'Got worse' { param($x) "$(HtmlEnc $x.check) <span class='muted'>($($x.from) &rarr; $($x.to))</span>" }) +
+             (Get-CmpList $cp.improved 'var(--warn)' 'Improved' { param($x) "$(HtmlEnc $x.check) <span class='muted'>($($x.from) &rarr; $($x.to))</span>" }) +
+             (Get-CmpList $cp.stillOpen 'var(--muted)' 'Still open' { param($x) "$(HtmlEnc $x.check) <span class='muted'>($($x.status), $($x.days) day(s))</span>" })
     "<h2>Changes since the last scan</h2><div class='card' style='display:grid;grid-template-columns:200px 1fr;gap:24px;align-items:center'>" +
         "<div><div class='muted'>Compared with $bDate</div><div style='font-size:42px;font-weight:700;color:$dCol'>$dTxt</div><div class='muted'>score $($cp.baseline.score) &rarr; $Score</div></div><div>$svg</div></div>" +
         "<div style='display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px'>$lists</div>" +
         $(if ($notes) { "<p class='muted'>$($notes -join '<br>')</p>" } else { '' })
 }
 }
-$gaugeColor = if ($Score -ge 85) { '#2E9E5B' } elseif ($Score -ge 65) { '#E0A100' } else { '#C8102E' }
+$gaugeColor = if ($Score -ge 85) { 'var(--ok)' } elseif ($Score -ge 65) { 'var(--warn)' } else { 'var(--bad)' }
+
+$cssDark  = '--bg:#121214;--panel:#1C1C1F;--panel2:#26262A;--line:#34343A;--text:#DCDCE1;--strong:#F5F5F7;--muted:#A0A0A8;--accent:#2DD4BF;--ok:#3DBE74;--warn:#E8A814;--bad:#FF6161;--ok-fill:#1B7A43;--warn-fill:#E8A814;--bad-fill:#C8102E;--info-fill:#5D666B;--soft:rgba(45,212,191,.12);color-scheme:dark'
+$cssLight = '--bg:#F4F6F7;--panel:#FFFFFF;--panel2:#E9EDEF;--line:#CDD4D8;--text:#2A3033;--strong:#1A1D1F;--muted:#5D666B;--accent:#0F766E;--ok:#1B7A43;--warn:#8F5D00;--bad:#C8102E;--ok-fill:#1B7A43;--warn-fill:#E8A814;--bad-fill:#C8102E;--info-fill:#5D666B;--soft:rgba(15,118,110,.09);color-scheme:light'
 
 $html = @"
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<!DOCTYPE html><html lang="en" data-theme="$($Theme.ToLower())"><head><meta charset="utf-8">
 <title>SecuLens Report - $(HtmlEnc $env:COMPUTERNAME)</title>
 <style>
- :root{--accent:#0F766E;--black:#1A1A1A;--g1:#2B2B2B;--g2:#6B6B6B;--g3:#E5E5E5}
+ :root{$cssDark} :root[data-theme=light]{$cssLight}
  *{box-sizing:border-box}
- html{scrollbar-color:#3A3A40 #111;scrollbar-width:thin}
- ::-webkit-scrollbar{width:10px;height:10px} ::-webkit-scrollbar-track{background:#111}
- ::-webkit-scrollbar-thumb{background:#3A3A40;border-radius:8px;border:2px solid #111} ::-webkit-scrollbar-thumb:hover{background:var(--accent)}
- ::-webkit-scrollbar-corner{background:#111}
- body{margin:0;font-family:Inter,Segoe UI,Arial,sans-serif;background:#111;color:var(--g3)}
- header{background:var(--black);border-bottom:3px solid var(--accent);padding:28px 48px;display:flex;justify-content:space-between;align-items:center;position:relative;overflow:hidden}
- header:after{content:'';position:absolute;right:-60px;top:0;width:260px;height:100%;background:var(--accent);transform:skewX(-25deg);opacity:.85}
- .logo{font-size:34px;font-weight:800;color:#fff;letter-spacing:2px}.logo span{color:var(--accent)}
- .tag{font-size:12px;color:var(--g2);letter-spacing:3px;text-transform:uppercase}
+ html{scrollbar-color:var(--line) var(--bg);scrollbar-width:thin}
+ body{margin:0;font-family:Inter,Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--text)}
+ header{background:var(--panel);border-bottom:3px solid var(--accent);padding:28px 48px;display:flex;justify-content:space-between;align-items:center}
+ .logo{font-size:34px;font-weight:800;color:var(--strong);letter-spacing:2px}
+ .tag{font-size:12px;color:var(--muted);letter-spacing:3px;text-transform:uppercase}
  main{padding:32px 48px;max-width:1200px;margin:auto}
  .grid{display:grid;grid-template-columns:260px 1fr;gap:24px}
- .card{background:var(--g1);border:1px solid #333;border-radius:14px;padding:24px}
- .score{font-size:64px;font-weight:800;color:$gaugeColor;text-align:center}.rating{text-align:center;color:#fff;font-weight:600}
- .counts{display:flex;justify-content:space-around;margin-top:16px;font-size:13px}
+ .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:24px}
+ .score{font-size:64px;font-weight:800;color:$gaugeColor;text-align:center}.rating{text-align:center;color:var(--strong);font-weight:600}
+ .counts{display:flex;justify-content:space-around;margin-top:16px;font-size:13px;font-weight:600}
  .sys{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;font-size:14px}
- h2{color:#fff;border-left:4px solid var(--accent);padding-left:12px;margin:32px 0 14px}
- table{width:100%;border-collapse:collapse;font-size:14px;background:var(--g1);border-radius:14px;overflow:hidden}
- th{background:var(--black);color:#fff;text-align:left;padding:12px} td{padding:12px;border-top:1px solid #333;vertical-align:top}
+ h2{color:var(--strong);border-left:4px solid var(--accent);padding-left:12px;margin:32px 0 14px}
+ table{width:100%;border-collapse:collapse;font-size:14px;background:var(--panel);border-radius:14px;overflow:hidden}
+ th{background:var(--panel2);color:var(--strong);text-align:left;padding:12px} td{padding:12px;border-top:1px solid var(--line);vertical-align:top}
  .pill{color:#fff;padding:3px 10px;border-radius:20px;font-size:12px;font-weight:600}
- .muted{color:#9a9a9a;font-size:13px}
- .prio{background:var(--g1);border:1px solid #333;border-radius:14px;padding:18px 26px} .prio li{margin:10px 0}
- .fcard{background:var(--g1);border:1px solid #333;border-left:5px solid;border-radius:12px;padding:18px 22px;margin:14px 0}
- .fhead{display:flex;gap:10px;align-items:center;font-size:16px;color:#fff}
- .found{margin:10px 0 6px;color:#ddd}
- .fcard h4{margin:14px 0 6px;color:#fff;font-size:13px;text-transform:uppercase;letter-spacing:1px}
+ .muted{color:var(--muted);font-size:13px}
+ .prio{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 26px 18px 40px} .prio li{margin:10px 0}
+ .fcard{background:var(--panel);border:1px solid var(--line);border-left:5px solid;border-radius:12px;padding:18px 22px;margin:14px 0}
+ .fhead{display:flex;gap:10px;align-items:center;font-size:16px;color:var(--strong)}
+ .found{margin:10px 0 6px}
+ .fcard h4{margin:14px 0 6px;color:var(--strong);font-size:13px;text-transform:uppercase;letter-spacing:1px}
  .fcard p,.fcard li{font-size:14px;line-height:1.55}
- .ev li{color:#cfcfcf} .rc{background:rgba(200,16,46,.12);border:1px solid rgba(200,16,46,.45);border-radius:10px;padding:12px 14px;margin:10px 0;color:#f3f3f3}
- code{display:block;background:#161616;border:1px solid #333;border-radius:8px;padding:10px 12px;color:#e6e6e6;font-family:Consolas,monospace;font-size:13px;white-space:pre-wrap}
- footer{text-align:center;color:var(--g2);padding:30px;font-size:13px;border-top:1px solid #333;margin-top:40px}
- @media print{body{background:#fff;color:#000}.card,table{background:#fff;border-color:#ccc}td{border-color:#ddd}}
+ .fcard li,.fcard p,.muted{overflow-wrap:anywhere}
+ .rc{background:var(--soft);border:1px solid var(--accent);border-radius:10px;padding:12px 14px;margin:10px 0;color:var(--strong)} .rc b{color:var(--accent)}
+ code{display:block;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;color:var(--strong);font-family:Consolas,monospace;font-size:13px;white-space:pre-wrap}
+ footer{text-align:center;color:var(--muted);padding:30px;font-size:13px;border-top:1px solid var(--line);margin-top:40px}
+ @media print{:root,:root[data-theme]{$cssLight;--bg:#FFFFFF}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 </style></head><body>
 <header><div style="display:flex;gap:18px;align-items:center"><svg width="64" height="64" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="3" y="3" width="94" height="94" rx="18" fill="#1A1A1A" stroke="#3a3a3a" stroke-width="3"/><circle cx="45" cy="45" r="22" fill="none" stroke="#FFFFFF" stroke-width="8"/><path d="M62 62 L80 80" stroke="#2DD4BF" stroke-width="10" stroke-linecap="round"/></svg><div><div class="logo">SecuLens</div><div class="tag">Endpoint security check</div></div></div></div>
-<div style="z-index:1;color:#fff;text-align:right"><b>SecuLens - Endpoint Security Report</b><br><span class="muted">$(Get-Date -Format 'yyyy-MM-dd HH:mm')</span></div></header>
+<div style="color:var(--strong);text-align:right"><b>SecuLens - Endpoint Security Report</b><br><span class="muted">$(Get-Date -Format 'yyyy-MM-dd HH:mm')</span></div></header>
 <main>
 <div class="grid">
  <div class="card"><div class="score">$Score</div><div class="rating">$Rating</div>
-  <div class="counts"><span style="color:#2E9E5B">$($Summary.pass) Pass</span><span style="color:#E0A100">$($Summary.warning) Warn</span><span style="color:#C8102E">$($Summary.fail) Fail</span></div></div>
+  <div class="counts"><span style="color:var(--ok)">$($Summary.pass) Pass</span><span style="color:var(--warn)">$($Summary.warning) Warn</span><span style="color:var(--bad)">$($Summary.fail) Fail</span></div></div>
  <div class="card"><div class="sys">$sysHtml</div></div>
 </div>
 $cmpHtml

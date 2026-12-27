@@ -19,8 +19,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("SecuLens")]
 [assembly: AssemblyProduct("SecuLens")]
 [assembly: AssemblyCopyright("(c) 2026 SecuLens")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 
 namespace SecuLens
 {
@@ -42,9 +42,21 @@ namespace SecuLens
         public static Color Fill      { get { return C(0x0F766E, 0x0F766E); } }
         public static Color FillHover { get { return C(0x12897F, 0x0C5F59); } }
         public static Color AccentSoft { get { return Color.FromArgb(Dark ? 45 : 30, Accent); } }
-        public static Color Red       { get { return C(0xE5344F, 0xC8102E); } }
-        public static Color Green     { get { return C(0x34B268, 0x1F8A4C); } }
-        public static Color Amber     { get { return C(0xE8A814, 0xB07400); } }
+        public static Color Red       { get { return C(0xFF6161, 0xC8102E); } }
+        public static Color Green     { get { return C(0x3DBE74, 0x1B7A43); } }
+        public static Color Amber     { get { return C(0xE8A814, 0xD18A00); } }
+        /// <summary>Text version of a status colour: amber is darker on light backgrounds so it stays readable.</summary>
+        public static Color Ink(Color c) { return !Dark && c == Amber ? Color.FromArgb(0x8F, 0x5D, 0x00) : c; }
+        public static Color NavOn     { get { return C(0x26262A, 0xD3DCDF); } }   // selected row and counters in the side menu
+        public static Color Badge     { get { return C(0x34343A, 0xC3CED2); } }
+        /// <summary>Label background and text for a status; the same in both themes.</summary>
+        public static Color StatusFill(string status) { return Color.FromArgb(unchecked((int)0xFF000000) | (status == "Fail" ? 0xC8102E : status == "Warning" ? 0xE8A814 : status == "Pass" ? 0x1B7A43 : 0x5D666B)); }
+        public static Color StatusText(string status) { return status == "Warning" ? Color.FromArgb(26, 29, 31) : Color.White; }
+
+        // the last chosen theme is remembered in a small text file of this Windows user
+        public static string SettingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SecuLens", "settings.txt");
+        public static void Load() { try { if (File.Exists(SettingsFile)) Dark = File.ReadAllText(SettingsFile).Trim() != "theme=light"; } catch { } }
+        public static void Save() { try { Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)); File.WriteAllText(SettingsFile, Dark ? "theme=dark" : "theme=light"); } catch { } }
 
         static string family;
         public static Font F(float size, FontStyle st = FontStyle.Regular)
@@ -154,7 +166,7 @@ namespace SecuLens
             using (var p = Theme.Round(r, 6))
             {
                 using (var b = new SolidBrush(isChecked ? Theme.Fill : Theme.Surface2)) g.FillPath(b, p);
-                using (var pen = new Pen(isChecked ? Theme.Fill : Theme.Border, 1.2f)) g.DrawPath(pen, p);
+                using (var pen = new Pen(isChecked ? Theme.Fill : Theme.Muted, 1.2f)) g.DrawPath(pen, p);
             }
             if (isChecked)
                 using (var pen = new Pen(Color.White, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
@@ -169,6 +181,16 @@ namespace SecuLens
     {
         public readonly TextBox Box;
         bool focused;
+        /// <summary>Hint text while the box is empty (the native one is unreadable on a dark background).</summary>
+        public void SetHint(string text, bool rtl)
+        {
+            var l = new Label { Text = text, Dock = DockStyle.Fill, BackColor = Theme.Surface2, ForeColor = Theme.Muted, Font = Box.Font, Cursor = Cursors.IBeam, Margin = Padding.Empty,
+                TextAlign = rtl ? ContentAlignment.TopRight : ContentAlignment.TopLeft };
+            l.Click += delegate { Box.Focus(); };
+            Action upd = delegate { l.Visible = Box.TextLength == 0; };
+            Box.TextChanged += delegate { upd(); };
+            Controls.Add(l); l.BringToFront();
+        }
         public InputBox()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
@@ -231,6 +253,7 @@ namespace SecuLens
             Application.SetCompatibleTextRenderingDefault(false);
             string preview = args.Length > 1 && args[0] == "--preview" ? args[1] : null;   // design preview only
 
+            Theme.Load();
             Application.Run(new MainForm(preview, args.Length > 2 && args[2] == "ar", args.Length > 3 ? args[3] : null));
         }
 
@@ -326,14 +349,14 @@ namespace SecuLens
             header.MouseDown += drag;
 
             closeBtn = HeaderIcon("✕", W - 48); closeBtn.Click += delegate { Close(); };
-            closeBtn.MouseEnter += delegate { closeBtn.BackColor = Theme.Red; }; closeBtn.MouseLeave += delegate { closeBtn.BackColor = Theme.Bg; };
+            closeBtn.MouseEnter += delegate { closeBtn.BackColor = Theme.StatusFill("Fail"); closeBtn.ForeColor = Color.White; }; closeBtn.MouseLeave += delegate { closeBtn.BackColor = Theme.Bg; closeBtn.ForeColor = Theme.Muted; };
             minBtn = HeaderIcon("—", W - 88); minBtn.Click += delegate { WindowState = FormWindowState.Minimized; };
             minBtn.MouseEnter += delegate { minBtn.BackColor = Theme.Surface2; }; minBtn.MouseLeave += delegate { minBtn.BackColor = Theme.Bg; };
             langBtn = HeaderIcon("ع", W - 136); langBtn.Width = 40; langBtn.Font = Theme.F(10f, FontStyle.Bold);
             langBtn.Click += delegate { s.Ar = !s.Ar; Render(); };
             langBtn.MouseEnter += delegate { langBtn.BackColor = Theme.Surface2; }; langBtn.MouseLeave += delegate { langBtn.BackColor = Theme.Bg; };
             themeBtn = HeaderIcon("", W - 180); themeBtn.Font = new Font("Segoe UI Symbol", 11f);
-            themeBtn.Click += delegate { Theme.Dark = !Theme.Dark; ApplyTheme(); Render(); };
+            themeBtn.Click += delegate { Theme.Dark = !Theme.Dark; Theme.Save(); ApplyTheme(); Render(); };
             themeBtn.MouseEnter += delegate { themeBtn.BackColor = Theme.Surface2; }; themeBtn.MouseLeave += delegate { themeBtn.BackColor = Theme.Bg; };
             // keep the window buttons pinned to the right edge whatever the window size (welcome, scan, dashboard)
             header.Resize += delegate { PlaceHeaderButtons(); };
@@ -513,7 +536,7 @@ namespace SecuLens
                     int tx = s.Ar ? 90 : 16;
                     using (var f = Theme.F(10f, FontStyle.Bold)) TextRenderer.DrawText(g, when, f, new Rectangle(tx, 9, row.Width - 106, 20), Theme.Text, tf);
                     using (var f = Theme.F(8.5f)) TextRenderer.DrawText(g, pc, f, new Rectangle(tx, 31, row.Width - 106, 18), Theme.Muted, tf);
-                    using (var f = Theme.F(16f, FontStyle.Bold)) TextRenderer.DrawText(g, score1.ToString(), f, new Rectangle(s.Ar ? 12 : row.Width - 76, 0, 64, row.Height), col, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                    using (var f = Theme.F(16f, FontStyle.Bold)) TextRenderer.DrawText(g, score1.ToString(), f, new Rectangle(s.Ar ? 12 : row.Width - 76, 0, 64, row.Height), Theme.Ink(col), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 };
                 row.Click += delegate { OpenReport(file); };
                 list.Controls.Add(row); y += 66;
@@ -587,7 +610,7 @@ namespace SecuLens
             Text1(s.T("Scan complete", "اكتمل الفحص"), 28, 18f, FontStyle.Bold, Theme.Text, 36);
             var r = new Ring { Location = new Point((W - 220) / 2, 76), Size = new Size(220, 220), Value = score / 100f, Center = score.ToString(), Sub = s.T("out of 100", "من 100"), Accent = acc };
             body.Controls.Add(r);
-            Text1(rt, 306, 11f, FontStyle.Bold, acc, 26);
+            Text1(rt, 306, 11f, FontStyle.Bold, Theme.Ink(acc), 26);
 
             // stat tiles
             var tiles = new Panel { Location = new Point(Pad, 346), Size = new Size(W - Pad * 2, 86), BackColor = Theme.Bg };
@@ -616,7 +639,7 @@ namespace SecuLens
             body.Controls.Add(tiles);
 
             var open = new FlatButton { Text = s.T("View full report", "عرض التقرير الكامل"), Location = new Point(Pad, 452), Size = new Size(W - Pad * 2, 48), Enabled = htmlPath != null || stage == Stage.Result };
-            open.Click += delegate { if (htmlPath != null) Process.Start(htmlPath); };
+            open.Click += delegate { OpenHtml(); };
             body.Controls.Add(open);
             var folder = new FlatButton { Primary = false, Text = s.T("Open folder", "فتح المجلد"), Location = new Point(Pad, 512), Size = new Size(W - Pad * 2, 44) };
             folder.Click += delegate { try { Process.Start("explorer.exe", "\"" + outputDir + "\""); } catch { } };
@@ -645,11 +668,19 @@ namespace SecuLens
             string h = htmlPath ?? (jsonPath != null ? Path.ChangeExtension(jsonPath, ".html") : null);
             try
             {
-                if (jsonPath != null && report != null && (s.Ar || h == null || !File.Exists(h)))
+                string page = !s.Ar && h != null && File.Exists(h) ? File.ReadAllText(h) : null;
+                var mark = new Regex("(<html lang=\"en\" data-theme=\")(dark|light)\"");
+                if (page != null && mark.IsMatch(page))
                 {
-                    // the scan writes the English page; the Arabic one is created here when it is first needed
-                    h = Path.Combine(Path.GetDirectoryName(jsonPath), Path.GetFileNameWithoutExtension(jsonPath) + (s.Ar ? "-ar" : "") + ".html");
-                    File.WriteAllText(h, ReportExport.Html(report, s), new System.Text.UTF8Encoding(false));
+                    // the scan wrote the English page: only switch its colours to the theme in use
+                    string themed = mark.Replace(page, "${1}" + (Theme.Dark ? "dark" : "light") + "\"", 1);
+                    if (themed != page) File.WriteAllText(h, themed, new System.Text.UTF8Encoding(false));
+                }
+                else if (jsonPath != null && LoadReport())
+                {
+                    // Arabic page, or a report of version 1.0.0 that has no themes: created here from the saved results
+                    h = Path.Combine(Path.GetDirectoryName(jsonPath), Path.GetFileNameWithoutExtension(jsonPath) + (s.Ar ? "-ar" : "-en") + ".html");
+                    File.WriteAllText(h, ReportExport.Html(report, s, Theme.Dark), new System.Text.UTF8Encoding(false));
                 }
                 if (h != null) Process.Start(h);
             }
@@ -663,7 +694,7 @@ namespace SecuLens
             using (var d = new SaveFileDialog { Filter = "PDF|*.pdf", DefaultExt = "pdf", InitialDirectory = Directory.Exists(outputDir) ? outputDir : "", FileName = Path.GetFileNameWithoutExtension(jsonPath ?? "SecuLens-Report") + (s.Ar ? "-ar" : "") + ".pdf" })
             { if (d.ShowDialog(this) != DialogResult.OK) return; target = d.FileName; }
             exporting = true; UseWaitCursor = true;
-            string html = ReportExport.Html(report, s);
+            string html = ReportExport.Html(report, s, false);   // paper is always light
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 string err = ReportExport.Pdf(html, target);
@@ -698,7 +729,9 @@ namespace SecuLens
                 logFile = Path.Combine(Path.GetTempPath(), "SecuLens-" + Guid.NewGuid().ToString("N") + ".log");
                 File.WriteAllText(logFile, "");
                 string q = "'" + tempScript.Replace("'", "''") + "'";
-                string cmd = "& " + q + " -Yes -NoOpen -ReportLabel '" + label.Replace("'", "''") + "' -OutputDir '" + outputDir.Replace("'", "''") + "'";
+                string cmd = "& " + q + " -Yes -NoOpen -ReportLabel '" + label.Replace("'", "''") + "' -OutputDir '" + outputDir.Replace("'", "''") + "' -Theme " + (Theme.Dark ? "Dark" : "Light");
+                // the administrator prompt may be approved with another account: tell the scan whose settings to check
+                try { cmd += " -TargetSid " + WindowsIdentity.GetCurrent().User.Value; } catch { }
                 if (!fileScan) cmd += " -SkipFileScan";
                 cmd += " *> '" + logFile.Replace("'", "''") + "'";
                 var psi = new ProcessStartInfo("powershell.exe",

@@ -198,15 +198,15 @@ namespace SecuLens
             l.Paint += (o, e) =>
             {
                 var g = e.Graphics; Theme.Hq(g); bool on = page == key;
-                if (on) using (var p = Theme.Round(new RectangleF(0, 0, l.Width - 1, l.Height - 1), 9)) using (var b = new SolidBrush(Theme.Surface2)) g.FillPath(b, p);
+                if (on) using (var p = Theme.Round(new RectangleF(0, 0, l.Width - 1, l.Height - 1), 9)) using (var b = new SolidBrush(Theme.NavOn)) g.FillPath(b, p);
                 if (on) using (var b = new SolidBrush(Theme.Accent)) g.FillRectangle(b, s.Ar ? l.Width - 3 : 0, 8, 3, l.Height - 16);
                 var tf = TextFormatFlags.VerticalCenter | (s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left);
                 using (var f = Theme.F(9.5f, on ? FontStyle.Bold : FontStyle.Regular)) TextRenderer.DrawText(g, text, f, new Rectangle(14, 0, l.Width - 28, l.Height), on ? Theme.Text : Theme.Soft, tf | TextFormatFlags.NoPrefix);
                 if (badge.Length > 0)
                 {
-                    var bc = key == "compromise" ? Theme.Red : Theme.Surface2;
+                    var bc = key == "compromise" ? Theme.StatusFill("Fail") : Theme.NavOn;
                     var bx = s.Ar ? 10 : l.Width - 42;
-                    using (var p = Theme.Round(new RectangleF(bx, 9, 32, 18), 9)) using (var b = new SolidBrush(on && key != "compromise" ? Theme.Border : bc)) g.FillPath(b, p);
+                    using (var p = Theme.Round(new RectangleF(bx, 9, 32, 18), 9)) using (var b = new SolidBrush(on && key != "compromise" ? Theme.Badge : bc)) g.FillPath(b, p);
                     using (var f = Theme.F(7.5f, FontStyle.Bold)) TextRenderer.DrawText(g, badge, f, new Rectangle(bx, 9, 32, 18), key == "compromise" ? Color.White : Theme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 }
             };
@@ -311,7 +311,7 @@ namespace SecuLens
                 using (var b = new SolidBrush(col)) g.FillEllipse(b, cw / 2f - 9, 61, 18, 18);
                 string t1 = cf > 0 ? s.T("Possible compromise", "اختراق محتمل") : cwn > 0 ? s.T("Needs review", "يحتاج مراجعة") : s.T("No signs of compromise", "لا توجد مؤشرات اختراق");
                 string t2 = s.T(comp.Count + " indicators checked", "تم فحص " + comp.Count + " مؤشر");
-                using (var f = Theme.F(10f, FontStyle.Bold)) TextRenderer.DrawText(g, t1, f, new Rectangle(8, 106, cw - 16, 22), col, TextFormatFlags.HorizontalCenter);
+                using (var f = Theme.F(10f, FontStyle.Bold)) TextRenderer.DrawText(g, t1, f, new Rectangle(8, 106, cw - 16, 22), Theme.Ink(col), TextFormatFlags.HorizontalCenter);
                 using (var f = Theme.F(8.5f)) TextRenderer.DrawText(g, t2, f, new Rectangle(8, 130, cw - 16, 18), Theme.Muted, TextFormatFlags.HorizontalCenter);
             };
 
@@ -483,12 +483,9 @@ namespace SecuLens
         {
             var b = new InputBox { Location = new Point(s.Ar ? 24 + w - 320 : 24, y), Size = new Size(320, 42) };
             b.Box.RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No;
-            string hint = s.T("Search", "بحث");
-            b.Box.HandleCreated += delegate { SendMessage(b.Box.Handle, 0x1501, (IntPtr)1, hint); };   // EM_SETCUEBANNER
+            b.SetHint(s.T("Search", "بحث"), s.Ar);
             return b;
         }
-        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-        static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr wp, string lp);
 
         void Relayout(List<IssueCard> cards, int startY)
         {
@@ -531,7 +528,7 @@ namespace SecuLens
                         using (var p = Theme.Round(new RectangleF(x, yy, cw, ch), 10)) using (var b = new SolidBrush(Theme.Surface2)) g.FillPath(b, p);
                         using (var b = new SolidBrush(sc)) g.FillRectangle(b, s.Ar ? x + cw - 4 : x, yy + 10, 3, ch - 20);
                         using (var f = Theme.F(8.5f, FontStyle.Bold)) TextRenderer.DrawText(g, it.Id, f, new Rectangle((int)x + 10, (int)yy + 5, cw - 20, 18), Theme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-                        using (var f = Theme.F(8f, FontStyle.Bold)) TextRenderer.DrawText(g, it.Pct + "%", f, new Rectangle((int)x + 10, (int)yy + 23, cw - 20, 18), sc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                        using (var f = Theme.F(8f, FontStyle.Bold)) TextRenderer.DrawText(g, it.Pct + "%", f, new Rectangle((int)x + 10, (int)yy + 23, cw - 20, 18), Theme.Ink(sc), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                     }
                 };
                 y += h + 14;
@@ -564,7 +561,7 @@ namespace SecuLens
                 var g = e.Graphics; Theme.Hq(g);
                 var col = c.Delta > 0 ? Theme.Green : c.Delta < 0 ? Theme.Red : Theme.Muted;
                 int lx = s.Ar ? w - 200 : 22;
-                using (var f = Theme.F(30f, FontStyle.Bold)) TextRenderer.DrawText(g, s.Num((c.Delta > 0 ? "+" : "") + c.Delta), f, new Rectangle(lx, 26, 180, 56), col, tf | TextFormatFlags.VerticalCenter);
+                using (var f = Theme.F(30f, FontStyle.Bold)) TextRenderer.DrawText(g, s.Num((c.Delta > 0 ? "+" : "") + c.Delta), f, new Rectangle(lx, 26, 180, 56), Theme.Ink(col), tf | TextFormatFlags.VerticalCenter);
                 using (var f = Theme.F(9f)) TextRenderer.DrawText(g, s.T("score " + c.BaseScore + "  →  " + r.Score, "الدرجة " + c.BaseScore + "  ←  " + r.Score), f, new Rectangle(lx, 86, 180, 22), Theme.Muted, tf);
                 if (hist.Count < 2) return;
                 int gx = s.Ar ? 30 : 230, gw = w - 260, gy = 26, gh = 98;
@@ -591,7 +588,7 @@ namespace SecuLens
             if (c.NewChecks.Count > 0) notes.Add(s.T(c.NewChecks.Count + " check(s) are new in this version and are not counted as new problems.", c.NewChecks.Count + " فحص جديد في هذه النسخة ولا يُحسب كمشكلة جديدة."));
             if (notes.Count > 0)
             {
-                var nl = new Label { Text = string.Join("\n", notes.ToArray()), Font = Theme.F(8.5f), ForeColor = Theme.Amber, Location = new Point(24, y), Size = new Size(w, 18 * notes.Count + 6),
+                var nl = new Label { Text = string.Join("\n", notes.ToArray()), Font = Theme.F(8.5f), ForeColor = Theme.Ink(Theme.Amber), Location = new Point(24, y), Size = new Size(w, 18 * notes.Count + 6),
                     TextAlign = s.Ar ? ContentAlignment.TopRight : ContentAlignment.TopLeft, RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No };
                 content.Controls.Add(nl); y += 18 * notes.Count + 14;
             }
@@ -630,9 +627,24 @@ namespace SecuLens
         {
             var sub = PageTitle(s.T("Installed software", "البرامج المثبتة"), "", w, ref y);
             var search = SearchBox(w, y); content.Controls.Add(search); y += 54;
-            var lv = new ListView { View = View.Details, FullRowSelect = true, Location = new Point(24, y), Size = new Size(w, 430), BackColor = Theme.Surface, ForeColor = Theme.Text,
-                BorderStyle = BorderStyle.None, Font = Theme.F(9f), HeaderStyle = ColumnHeaderStyle.Nonclickable, RightToLeftLayout = s.Ar, RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No };
-            lv.Columns.Add(s.T("Name", "الاسم"), w * 50 / 100); lv.Columns.Add(s.T("Version", "الإصدار"), w * 18 / 100); lv.Columns.Add(s.T("Publisher", "الناشر"), w * 30 / 100);
+            // own header row: the native one stays white in the dark theme
+            var cols = new[] { w * 50 / 100, w * 18 / 100, w * 30 / 100 };
+            var names = new[] { s.T("Name", "الاسم"), s.T("Version", "الإصدار"), s.T("Publisher", "الناشر") };
+            var head = new Panel { Location = new Point(24, y), Size = new Size(w, 30), BackColor = Theme.Surface2 };
+            head.Paint += (o, e) =>
+            {
+                int x = 0;
+                for (int i = 0; i < 3; i++)
+                {
+                    using (var f = Theme.F(9f, FontStyle.Bold)) TextRenderer.DrawText(e.Graphics, names[i], f, new Rectangle(s.Ar ? w - x - cols[i] + 4 : x + 4, 0, cols[i] - 8, 30), Theme.Text,
+                        TextFormatFlags.VerticalCenter | (s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left));
+                    x += cols[i];
+                }
+            };
+            content.Controls.Add(head); y += 30;
+            var lv = new ListView { View = View.Details, FullRowSelect = true, Location = new Point(24, y), Size = new Size(w, 400), BackColor = Theme.Surface, ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.None, Font = Theme.F(9f), HeaderStyle = ColumnHeaderStyle.None, RightToLeftLayout = s.Ar, RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No };
+            for (int i = 0; i < 3; i++) lv.Columns.Add(names[i], cols[i]);
             Action fill = delegate
             {
                 string q = search.Box.Text.Trim(); lv.BeginUpdate(); lv.Items.Clear();
@@ -642,7 +654,7 @@ namespace SecuLens
             };
             search.Box.TextChanged += delegate { fill(); }; fill();
             lv.HandleCreated += delegate { DarkScroll.DarkNative(lv); };   // dark native scrollbar inside the list (Windows 10 1809+)
-            content.Controls.Add(lv); y += 440;
+            content.Controls.Add(lv); y += 410;
         }
 
         // ---- device page
@@ -754,8 +766,8 @@ namespace SecuLens
             var tf = s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left;
             string pill = s.Status(f.Status);
             int px = s.Ar ? Width - 18 - 64 : 18;
-            using (var p = Theme.Round(new RectangleF(px, 12, 64, 20), 10)) using (var b = new SolidBrush(col)) g.FillPath(b, p);
-            using (var fo = Theme.F(8f, FontStyle.Bold)) TextRenderer.DrawText(g, pill, fo, new Rectangle(px, 12, 64, 20), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            using (var p = Theme.Round(new RectangleF(px, 12, 64, 20), 10)) using (var b = new SolidBrush(Theme.StatusFill(f.Status))) g.FillPath(b, p);
+            using (var fo = Theme.F(8f, FontStyle.Bold)) TextRenderer.DrawText(g, pill, fo, new Rectangle(px, 12, 64, 20), Theme.StatusText(f.Status), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             using (var fo = Theme.F(10.5f, FontStyle.Bold)) TextRenderer.DrawText(g, Txt.E(s.D(f.Check)), fo, new Rectangle(s.Ar ? 160 : 92, 10, Width - 260, 24), Theme.Text, tf | TextFormatFlags.EndEllipsis);
             using (var fo = Theme.F(8f)) TextRenderer.DrawText(g, s.Cat(f.Category) + (f.Severity == "None" ? "" : "  ·  " + s.D(f.Severity)), fo, new Rectangle(s.Ar ? 18 : Width - 170, 14, 150, 18), Theme.Muted, s.Ar ? TextFormatFlags.Left : TextFormatFlags.Right);
             using (var fo = Theme.F(8.5f)) TextRenderer.DrawText(g, Txt.E(s.D(f.Detail)), fo, new Rectangle(s.Ar ? 62 : 18, 38, Width - 80, 20), Theme.Muted, tf | TextFormatFlags.EndEllipsis);

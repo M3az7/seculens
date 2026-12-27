@@ -13,6 +13,7 @@ namespace SecuLens
 
     class Finding
     {
+        public string NcaIds = "", CisIds = "";
         public string Category, Check, Status, Severity, Detail, RootCause, Why, Verify, Reference;
         public List<string> Evidence = new List<string>(), Steps = new List<string>();
         public double Weight = 2;
@@ -37,7 +38,7 @@ namespace SecuLens
         }
         public Cmp Comparison;
         static DateTime Dt(string v) { DateTime d; return DateTime.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out d) ? d.ToLocalTime() : DateTime.MinValue; }
-        public int Score, Fail, Warn, Pass; public string Rating = "", Agent = "", Generated = "";
+        public int Score, Fail, Warn, Pass; public string Rating = "", Label = "", ConsentBy = "", Agent = "", Generated = "";
         public int NcaPct, CisPct;
 
         static string S(Dictionary<string, object> d, string k) { object v; return d != null && d.TryGetValue(k, out v) && v != null ? Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) : ""; }
@@ -52,7 +53,7 @@ namespace SecuLens
             var raw = js.DeserializeObject(text) as Dictionary<string, object>;
             var r = new Report { Raw = raw, SysInfo = D(raw, "system"), Summary = D(raw, "summary") };
             r.Score = I(r.Summary, "score"); r.Rating = S(r.Summary, "rating"); r.Fail = I(r.Summary, "fail"); r.Warn = I(r.Summary, "warning"); r.Pass = I(r.Summary, "pass");
-            r.Agent = S(raw, "agent"); r.Generated = S(raw, "generatedAt");
+            var con = D(raw, "consent"); r.Label = S(con, "label"); r.ConsentBy = S(con, "by"); r.Agent = S(raw, "agent"); r.Generated = S(raw, "generatedAt");
             foreach (var o in A(raw, "findings"))
             {
                 var f = o as Dictionary<string, object>; if (f == null) continue;
@@ -60,6 +61,7 @@ namespace SecuLens
                     RootCause = S(f, "rootCause"), Why = S(f, "why"), Verify = S(f, "verify"), Reference = S(f, "reference") };
                 foreach (var e in A(f, "evidence")) x.Evidence.Add(Convert.ToString(e));
                 foreach (var e in A(f, "steps")) x.Steps.Add(Convert.ToString(e));
+                var ctl = D(f, "controls"); x.NcaIds = string.Join(", ", A(ctl, "ncaEcc").Select(Convert.ToString).ToArray()); x.CisIds = string.Join(", ", A(ctl, "cis").Select(Convert.ToString).ToArray());
                 if (x.Steps.Count == 0 && S(f, "recommendation").Length > 0) x.Steps.Add(S(f, "recommendation"));
                 double w; if (double.TryParse(S(f, "weight"), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out w)) x.Weight = w;
                 r.Findings.Add(x);
@@ -626,15 +628,20 @@ namespace SecuLens
         void SoftwarePage(int w, ref int y)
         {
             var sub = PageTitle(s.T("Installed software", "البرامج المثبتة"), "", w, ref y);
-            var search = SearchBox(w, y); content.Controls.Add(search); y += 54;
+            var search = SearchBox(w, y); content.Controls.Add(search); y += 50;
+            bool here = string.Equals(r.Sys("computerName"), Uninstaller.Machine, StringComparison.OrdinalIgnoreCase);
+            var live = here ? Uninstaller.Source() : new List<InstalledApp>();
+            var remove = new FlatButton { Text = s.T("Uninstall", "إلغاء التثبيت"), Font = Theme.F(9.5f, FontStyle.Bold), Size = new Size(150, 36), Location = new Point(s.Ar ? 24 : 24 + w - 150, y), Enabled = false };
+            var info = new Label { Font = Theme.F(9f), ForeColor = Theme.Muted, UseMnemonic = false, AutoEllipsis = true, Location = new Point(s.Ar ? 24 + 162 : 24, y), Size = new Size(w - 162, 36), TextAlign = s.Ar ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft };
+            content.Controls.Add(remove); content.Controls.Add(info); y += 46;
             // own header row: the native one stays white in the dark theme
-            var cols = new[] { w * 50 / 100, w * 18 / 100, w * 30 / 100 };
-            var names = new[] { s.T("Name", "الاسم"), s.T("Version", "الإصدار"), s.T("Publisher", "الناشر") };
+            var cols = new[] { w * 42 / 100, w * 16 / 100, w * 24 / 100, w * 15 / 100 };
+            var names = new[] { s.T("Name", "الاسم"), s.T("Version", "الإصدار"), s.T("Publisher", "الناشر"), s.T("Status", "الحالة") };
             var head = new Panel { Location = new Point(24, y), Size = new Size(w, 30), BackColor = Theme.Surface2 };
             head.Paint += (o, e) =>
             {
                 int x = 0;
-                for (int i = 0; i < 3; i++)
+                for (int i = 0; i < cols.Length; i++)
                 {
                     using (var f = Theme.F(9f, FontStyle.Bold)) TextRenderer.DrawText(e.Graphics, names[i], f, new Rectangle(s.Ar ? w - x - cols[i] + 4 : x + 4, 0, cols[i] - 8, 30), Theme.Text,
                         TextFormatFlags.VerticalCenter | (s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left));
@@ -642,19 +649,80 @@ namespace SecuLens
                 }
             };
             content.Controls.Add(head); y += 30;
-            var lv = new ListView { View = View.Details, FullRowSelect = true, Location = new Point(24, y), Size = new Size(w, 400), BackColor = Theme.Surface, ForeColor = Theme.Text,
+            var lv = new ListView { View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false, Location = new Point(24, y), Size = new Size(w, 360), BackColor = Theme.Surface, ForeColor = Theme.Text,
                 BorderStyle = BorderStyle.None, Font = Theme.F(9f), HeaderStyle = ColumnHeaderStyle.None, RightToLeftLayout = s.Ar, RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No };
-            for (int i = 0; i < 3; i++) lv.Columns.Add(names[i], cols[i]);
+            for (int i = 0; i < cols.Length; i++) lv.Columns.Add(names[i], cols[i]);
+
+            string note = null; InstalledApp pending = null; DateTime ended = DateTime.MinValue;
+            Func<InstalledApp> picked = () => lv.SelectedItems.Count == 1 ? lv.SelectedItems[0].Tag as InstalledApp : null;
+            Action state = delegate
+            {
+                var app = picked(); bool one = lv.SelectedItems.Count == 1;
+                remove.Enabled = app != null && !app.Protected && !Uninstaller.Busy;
+                info.Text = s.Line(!here ? s.T("This report is from another computer, so its programs cannot be removed from here.", "هذا التقرير من جهاز آخر، لذلك لا يمكن إزالة برامجه من هنا.")
+                    : note != null ? note
+                    : app == null ? (one ? s.T("This program is no longer installed.", "هذا البرنامج لم يعد مثبتًا.") : s.T("Select a program you installed to remove it.", "اختر برنامجًا نزّلته لإزالته."))
+                    : app.Protected ? s.T("Protected: part of Windows, a driver, or a component other programs need.", "محمي: جزء من Windows أو تعريف أو مكوّن تحتاجه برامج أخرى.")
+                    : app.Name);
+            };
             Action fill = delegate
             {
-                string q = search.Box.Text.Trim(); lv.BeginUpdate(); lv.Items.Clear();
-                foreach (var sw in r.Software) if (Match(string.Join("\n", sw), q)) lv.Items.Add(new ListViewItem(sw.Select(x => s.Num(x)).ToArray()));
+                string q = search.Box.Text.Trim(), keep = lv.SelectedItems.Count == 1 ? (string)lv.SelectedItems[0].Name : null; int top = lv.TopItem != null ? lv.TopItem.Index : 0;
+                lv.BeginUpdate(); lv.Items.Clear();
+                foreach (var sw in r.Software)
+                {
+                    if (!Match(string.Join("\n", sw), q)) continue;
+                    var app = here ? Uninstaller.Find(live, sw[0], sw[1]) : null;
+                    var it = new ListViewItem(sw.Select(x => s.Num(x)).ToArray()) { Tag = app, Name = sw[0] + "|" + sw[1], UseItemStyleForSubItems = false };
+                    string st = !here ? "" : app == null ? s.T("Not installed", "غير مثبت") : app.Protected ? s.T("Protected", "محمي") : s.T("Can be removed", "قابل للإزالة");
+                    it.SubItems.Add(st); foreach (ListViewItem.ListViewSubItem c in it.SubItems) { c.ForeColor = here && app == null ? Theme.Muted : Theme.Text; c.BackColor = Theme.Surface; }
+                    it.SubItems[3].ForeColor = app != null && !app.Protected ? Theme.Accent : Theme.Muted;
+                    lv.Items.Add(it); if (it.Name == keep) it.Selected = true;
+                }
+                if (lv.IsHandleCreated && top > 0 && top < lv.Items.Count) lv.TopItem = lv.Items[top];
                 lv.EndUpdate();
                 sub.Text = s.Line(s.T(lv.Items.Count + " of " + r.Software.Count + " programs", lv.Items.Count + " من " + r.Software.Count + " برنامج"));
+                state();
             };
+            lv.SelectedIndexChanged += delegate { if (lv.SelectedItems.Count == 1 && pending == null) note = null; state(); };
             search.Box.TextChanged += delegate { fill(); }; fill();
+
+            // the uninstaller is a separate program: watch until its entry disappears
+            var watch = new Timer { Interval = 2000 };
+            watch.Tick += delegate
+            {
+                bool busy = Uninstaller.Busy; if (!busy && ended == DateTime.MinValue) ended = DateTime.Now;
+                var now = Uninstaller.Source();
+                if (!now.Any(a => a.Key == pending.Key))
+                {
+                    live = now; note = s.T("Removed: ", "تمت إزالة: ") + s.Num(pending.Name); pending = null; watch.Stop(); lv.SelectedItems.Clear(); fill();
+                }
+                else if (!busy && (DateTime.Now - ended).TotalSeconds > 90) { note = s.T("Still installed: ", "ما زال مثبتًا: ") + s.Num(pending.Name); pending = null; watch.Stop(); }
+                state();
+            };
+            remove.Click += delegate
+            {
+                var app = picked(); if (app == null || app.Protected || Uninstaller.Busy) return;
+                string file, args; var rtl = s.Ar ? MessageBoxOptions.RtlReading | MessageBoxOptions.RightAlign : 0;
+                if (!app.Split(out file, out args))
+                {
+                    if (MessageBox.Show(this, s.T("The uninstaller of this program was not found:\n\n" + app.Name + "\n\nOpen Windows Settings > Apps?", "لم يُعثر على أداة إزالة هذا البرنامج:\n\n" + s.Num(app.Name) + "\n\nهل تريد فتح إعدادات التطبيقات في Windows؟"), "SecuLens", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2, rtl) == DialogResult.Yes)
+                        try { System.Diagnostics.Process.Start("ms-settings:appsfeatures"); } catch (Exception) { }
+                    return;
+                }
+                if (MessageBox.Show(this, s.T("Uninstall this program?\n\n" + app.Name + "\n" + app.Publisher + "\n\nIts own uninstaller will open. Its settings and data may be deleted, and this cannot be undone.",
+                    "هل تريد إلغاء تثبيت هذا البرنامج؟\n\n" + s.Num(app.Name) + "\n" + s.Num(app.Publisher) + "\n\nستُفتح أداة الإزالة الخاصة به. قد تُحذف إعداداته وبياناته، ولا يمكن التراجع عن ذلك."), "SecuLens", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2, rtl) != DialogResult.Yes) return;
+                try
+                {
+                    if (!Uninstaller.Start(app)) return;
+                    pending = app; ended = DateTime.MinValue; note = s.T("Uninstaller opened for: ", "فُتحت أداة إزالة: ") + s.Num(app.Name); watch.Start();
+                }
+                catch (System.ComponentModel.Win32Exception) { note = s.T("Nothing was removed. The uninstaller did not start.", "لم يُحذف شيء. لم تبدأ أداة الإزالة."); }   // the administrator prompt was declined
+                state();
+            };
+            lv.Disposed += delegate { watch.Dispose(); };
             lv.HandleCreated += delegate { DarkScroll.DarkNative(lv); };   // dark native scrollbar inside the list (Windows 10 1809+)
-            content.Controls.Add(lv); y += 410;
+            content.Controls.Add(lv); y += 370;
         }
 
         // ---- device page

@@ -15,12 +15,12 @@ using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("SecuLens")]
-[assembly: AssemblyDescription("Read-only endpoint security posture check")]
+[assembly: AssemblyDescription("Endpoint security posture check")]
 [assembly: AssemblyCompany("SecuLens")]
 [assembly: AssemblyProduct("SecuLens")]
 [assembly: AssemblyCopyright("(c) 2026 SecuLens")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace SecuLens
 {
@@ -439,7 +439,7 @@ namespace SecuLens
             // trust card
             var card = new Panel { Location = new Point(Pad, 216), Size = new Size(W - Pad * 2, 132), BackColor = Theme.Bg };
             string[][] rows = {
-                new[] { s.T("Read-only", "قراءة فقط"), s.T("Nothing on your device is changed", "لا يتم تغيير أي شيء في جهازك") },
+                new[] { s.T("Read-only scan", "فحص للقراءة فقط"), s.T("The scan changes nothing on your device", "الفحص لا يغيّر أي شيء في جهازك") },
                 new[] { s.T("Nothing installed", "لا يتم تثبيت أي شيء"), s.T("Closes completely when you are done", "يُغلق بالكامل عند الانتهاء") },
                 new[] { s.T("Your report stays here", "التقرير يبقى عندك"), s.T("Saved to Documents\\SecuLens Reports", "يُحفظ في Documents\\SecuLens Reports") } };
             card.Paint += (o, e) =>
@@ -670,7 +670,7 @@ namespace SecuLens
             {
                 string page = !s.Ar && h != null && File.Exists(h) ? File.ReadAllText(h) : null;
                 var mark = new Regex("(<html lang=\"en\" data-theme=\")(dark|light)\"");
-                if (page != null && mark.IsMatch(page))
+                if (page != null && page.Contains("/*report-css*/") && mark.IsMatch(page))
                 {
                     // the scan wrote the English page: only switch its colours to the theme in use
                     string themed = mark.Replace(page, "${1}" + (Theme.Dark ? "dark" : "light") + "\"", 1);
@@ -678,7 +678,7 @@ namespace SecuLens
                 }
                 else if (jsonPath != null && LoadReport())
                 {
-                    // Arabic page, or a report of version 1.0.0 that has no themes: created here from the saved results
+                    // Arabic page, or a report saved by an older version: created here from the saved results
                     h = Path.Combine(Path.GetDirectoryName(jsonPath), Path.GetFileNameWithoutExtension(jsonPath) + (s.Ar ? "-ar" : "-en") + ".html");
                     File.WriteAllText(h, ReportExport.Html(report, s, Theme.Dark), new System.Text.UTF8Encoding(false));
                 }
@@ -694,7 +694,7 @@ namespace SecuLens
             using (var d = new SaveFileDialog { Filter = "PDF|*.pdf", DefaultExt = "pdf", InitialDirectory = Directory.Exists(outputDir) ? outputDir : "", FileName = Path.GetFileNameWithoutExtension(jsonPath ?? "SecuLens-Report") + (s.Ar ? "-ar" : "") + ".pdf" })
             { if (d.ShowDialog(this) != DialogResult.OK) return; target = d.FileName; }
             exporting = true; UseWaitCursor = true;
-            string html = ReportExport.Html(report, s, false);   // paper is always light
+            string html = ReportExport.Html(report, s, false, true);   // paper is always light
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 string err = ReportExport.Pdf(html, target);

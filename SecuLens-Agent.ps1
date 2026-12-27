@@ -29,7 +29,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '1.0.1'
+$AgentVersion = '1.1.0'
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 
@@ -2270,150 +2270,230 @@ $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 function HtmlEnc($s) { [System.Net.WebUtility]::HtmlEncode([string]$s) }
 
-# colours are CSS variables so the report follows the dark or light theme; *-fill colours are for labels
-$statusColor = @{ Pass = 'var(--ok-fill)'; Warning = 'var(--warn-fill)'; Fail = 'var(--bad-fill)'; Info = 'var(--info-fill)'; Error = 'var(--info-fill)' }
-$pill = $statusColor.Clone(); $pill.Warning += ';color:#1A1D1F'   # amber needs dark text
+# The same page as gui/ReportExport.cs creates: result and priorities first, issues by severity, long lists at the end.
+$tone = @{ Pass = 'ok'; Warning = 'warn'; Fail = 'bad'; Info = 'info'; Error = 'info' }
 $order = @{ Fail = 0; Warning = 1; Error = 2; Info = 3; Pass = 4 }
 $sevRank = @{ Critical = 4; High = 3; Medium = 2; Low = 1; None = 0 }
 $issues = @($Findings | Where-Object { $_.status -in 'Fail','Warning' } |
     Sort-Object @{ e = { $order[$_.status] } }, @{ e = { $sevRank[$_.severity] * [double]$_.weight }; Descending = $true })
+$grouped = @($issues | Sort-Object @{ e = { [Math]::Max(1, [int]$sevRank[$_.severity]) }; Descending = $true }, @{ e = { $order[$_.status] } }, @{ e = { [double]$_.weight }; Descending = $true })
+$ids = @{}; for ($i = 0; $i -lt $grouped.Count; $i++) { $ids[$grouped[$i].check] = "i$($i + 1)" }
 
-# Top priorities: highest impact first
-$prioHtml = (($issues | Select-Object -First 5) | ForEach-Object -Begin { $i = 0 } -Process {
-    $i++
-    "<li><b>$(HtmlEnc $_.check)</b> <span class='pill' style='background:$($pill[$_.status])'>$(HtmlEnc $_.severity)</span>" +
-    "<div class='muted'>$(HtmlEnc $(if ($_.rootCause) { $_.rootCause } else { $_.detail }))</div></li>"
-}) -join "`n"
-
-# Detailed cards for every issue: what we found, evidence, root cause, why it matters, how to fix, verify
-$cardsHtml = ($issues | ForEach-Object {
-    $f = $_
-    $ev = if (@($f.evidence).Count) { "<h4>Evidence</h4><ul class='ev'>" + ((@($f.evidence) | ForEach-Object { "<li>$(HtmlEnc $_)</li>" }) -join '') + "</ul>" } else { '' }
-    $rc = if ($f.rootCause) { "<div class='rc'><b>Root cause</b><br>$(HtmlEnc $f.rootCause)</div>" } else { '' }
-    $why = if ($f.why) { "<h4>Why it matters</h4><p>$(HtmlEnc $f.why)</p>" } else { '' }
-    $stepsList = if (@($f.steps).Count) { @($f.steps) } elseif ($f.recommendation) { @($f.recommendation) } else { @() }
-    $fix = if ($stepsList) { "<h4>How to fix</h4><ol>" + (($stepsList | ForEach-Object { "<li>$(HtmlEnc $_)</li>" }) -join '') + "</ol>" } else { '' }
-    $ver = if ($f.verify) { "<h4>Verify</h4><code>$(HtmlEnc $f.verify)</code>" } else { '' }
-    $ref = if ($f.reference) { "<div class='muted' style='margin-top:10px'>Reference: $(HtmlEnc $f.reference)</div>" } else { '' }
-    $ctl = if (@($f.controls.ncaEcc).Count) { "<span class='muted'>NCA ECC $((@($f.controls.ncaEcc)) -join ', ') &middot; CIS v8 $((@($f.controls.cis)) -join ', ')</span>" } else { '' }
-    "<div class='fcard' style='border-left-color:$($statusColor[$f.status])'>" +
-    "<div class='fhead'><span class='pill' style='background:$($pill[$f.status])'>$($f.status)</span> <b>$(HtmlEnc $f.check)</b>" +
-    "<span class='muted' style='margin-left:auto'>$(HtmlEnc $f.category) &middot; $(HtmlEnc $f.severity)</span></div>" +
-    "<p class='found'>$(HtmlEnc $f.detail)</p>$rc$ev$why$fix$ver$ref<div style='margin-top:8px'>$ctl</div></div>"
-}) -join "`n"
-
-$passHtml = (($Findings | Where-Object { $_.status -in 'Pass','Info','Error' } | Sort-Object category) | ForEach-Object {
-    "<tr><td><span class='pill' style='background:$($pill[$_.status])'>$($_.status)</span></td><td>$(HtmlEnc $_.category)</td>" +
-    "<td><b>$(HtmlEnc $_.check)</b><div class='muted'>$(HtmlEnc $_.detail)</div>" +
-    $(if (@($_.evidence).Count) { "<div class='muted'>" + ((@($_.evidence) | ForEach-Object { HtmlEnc $_ }) -join '<br>') + "</div>" }) + "</td></tr>"
-}) -join "`n"
-
-$sysHtml = ($SystemInfo.GetEnumerator() | ForEach-Object { "<div><span class='muted'>$(HtmlEnc $_.Key)</span><br>$(HtmlEnc $_.Value)</div>" }) -join ''
-$ctlHtml = foreach ($k in 'ncaEcc','cis') {
-    $label = if ($k -eq 'ncaEcc') { 'NCA ECC (indicative)' } else { 'CIS Controls v8' }
-    $chips = ($Compliance[$k].controls | ForEach-Object {
-        $col = switch ($_.status) { 'compliant' { 'var(--ok-fill)' } 'partial' { $pill.Warning } default { 'var(--bad-fill)' } }
-        "<span class='pill' title='$($_.pass) pass / $($_.warning) warning / $($_.fail) fail' style='background:$col;margin:2px;display:inline-block'>$($_.id) &middot; $($_.percent)%</span>" }) -join ''
-    "<div class='card'><b>$label</b><div class='score' style='font-size:40px;color:var(--strong)'>$($Compliance[$k].percent)%</div>" +
-    "<div class='muted' style='text-align:center'>$($Compliance[$k].passed) compliant &middot; $($Compliance[$k].partial) partial &middot; $($Compliance[$k].nonCompliant) non-compliant (of $($Compliance[$k].total))</div><div style='margin-top:10px'>$chips</div></div>"
+function Get-Bar($name, $pct) {
+    $c = if ($pct -ge 80) { 'ok' } elseif ($pct -ge 50) { 'warn' } else { 'bad' }
+    "<div class='meter'><div><span>$name</span><b>$pct%</b></div><i><u class='$c' style='width:$([Math]::Max(2, [Math]::Min(100, $pct)))%'></u></i></div>"
 }
-$cmpHtml = & {   # own scope
+$prioHtml = (($issues | Select-Object -First 5) | ForEach-Object {
+    "<li><a href='#$($ids[$_.check])'><b>$(HtmlEnc $_.check)</b></a><span class='pill $($tone[$_.status])'>$(HtmlEnc $_.severity)</span><p>$(HtmlEnc $(if ($_.rootCause) { $_.rootCause } else { $_.detail }))</p></li>"
+}) -join "`n"
+
+function Get-IssueCard($f) {
+    $left = ''; $right = ''
+    if ($f.rootCause) { $left += "<h5>Root cause</h5><p>$(HtmlEnc $f.rootCause)</p>" }
+    if ($f.why) { $left += "<h5>Why it matters</h5><p>$(HtmlEnc $f.why)</p>" }
+    if (@($f.evidence | Where-Object { $_ }).Count) { $left += "<h5>Evidence</h5><ul>" + ((@($f.evidence) | ForEach-Object { "<li>$(HtmlEnc $_)</li>" }) -join '') + "</ul>" }
+    $steps = @($f.steps | Where-Object { $_ }); if (-not $steps.Count -and $f.recommendation) { $steps = @($f.recommendation) }
+    if ($steps.Count) { $right += "<h5>How to fix</h5><ol>" + (($steps | ForEach-Object { "<li>$(HtmlEnc $_)</li>" }) -join '') + "</ol>" }
+    if ($f.verify) { $right += "<h5>Verify</h5>" + $(if ($f.verify -match '^(Run this check|Restore a test|Event ID|File >|Settings >|msinfo32 >)') { "<p>$(HtmlEnc $f.verify)</p>" } else { "<code>$(HtmlEnc $f.verify)</code>" }) }
+    $cols = $(if ($right) { "<div class='fix'>$right</div>" }) + $(if ($left) { "<div>$left</div>" })
+    $foot = @()
+    if (@($f.controls.ncaEcc | Where-Object { $_ }).Count) { $foot += "NCA ECC $(@($f.controls.ncaEcc) -join ', ')" }
+    if (@($f.controls.cis | Where-Object { $_ }).Count) { $foot += "CIS v8 $(@($f.controls.cis) -join ', ')" }
+    if ($f.reference) { $foot += HtmlEnc $f.reference }
+    "<article id='$($ids[$f.check])' class='$($tone[$f.status])'><div class='top'><h4>$(HtmlEnc $f.check)</h4><span class='pill $($tone[$f.status])'>$($f.status)</span><span class='cat'>$(HtmlEnc $f.category)</span></div>" +
+    "<p class='det'>$(HtmlEnc $f.detail)</p><div class='cols'>$cols</div>" + $(if ($foot) { "<footer>$($foot -join ' &middot; ')</footer>" }) + "</article>"
+}
+$cardsHtml = foreach ($g in @(@(4,'Critical','bad'), @(3,'High severity','bad'), @(2,'Medium severity','warn'), @(1,'Low severity','info'))) {
+    $list = @($grouped | Where-Object { [Math]::Max(1, [int]$sevRank[$_.severity]) -eq $g[0] })
+    if ($list.Count) { "<h3 class='grp $($g[2])'>$($g[1]) <small>$($list.Count)</small></h3>"; $list | ForEach-Object { Get-IssueCard $_ } }
+}
+
+$rest = @($Findings | Where-Object { $_.status -in 'Pass','Info','Error' })
+$passHtml = ($rest | Group-Object category | ForEach-Object {
+    "<tbody><tr class='cat'><th colspan='3'>$(HtmlEnc $_.Name)</th></tr>" + (($_.Group | ForEach-Object {
+        "<tr><td><span class='dot $($tone[$_.status])'></span>$($_.status)</td><td>$(HtmlEnc $_.check)</td><td>$(HtmlEnc $_.detail)" +
+        $(if (@($_.evidence | Where-Object { $_ }).Count) { "<small>" + ((@($_.evidence) | ForEach-Object { HtmlEnc $_ }) -join '<br>') + "</small>" }) + "</td></tr>" }) -join '') + "</tbody>"
+}) -join "`n"
+
+$sysHtml = ($SystemInfo.GetEnumerator() | ForEach-Object {
+    $k = ($_.Key -creplace '(?<=[a-z])(?=[A-Z])', ' ').ToLowerInvariant().Replace('os ', 'OS ').Replace('bios ', 'BIOS ').Replace('ram gb', 'RAM (GB)').Replace('cpu', 'CPU')
+    $v = if ($_.Value -is [bool]) { if ($_.Value) { 'Yes' } else { 'No' } } else { $_.Value }
+    "<div><dt>$(HtmlEnc ($k.Substring(0, 1).ToUpperInvariant() + $k.Substring(1)))</dt><dd>$(HtmlEnc $v)</dd></div>" }) -join ''
+
+$ctlHtml = foreach ($k in 'ncaEcc','cis') {
+    $cs = @($Compliance[$k].controls); $ok = @($cs | Where-Object { $_.status -eq 'compliant' }).Count; $part = @($cs | Where-Object { $_.status -eq 'partial' }).Count
+    $chips = ($cs | ForEach-Object {
+        $c = switch ($_.status) { 'compliant' { 'ok' } 'partial' { 'warn' } default { 'bad' } }
+        "<span class='$c' title='$($_.pass) pass / $($_.warning) warning / $($_.fail) fail'><b>$($_.id)</b>$($_.percent)%</span>" }) -join ''
+    "<div class='card'><h4>$(if ($k -eq 'ncaEcc') { 'NCA ECC' } else { 'CIS Controls v8' }) <small>$($Compliance[$k].percent)%</small></h4>" +
+    "<p class='note'>$ok compliant, $part partial, $($cs.Count - $ok - $part) non-compliant</p><div class='ctl'>$chips</div></div>"
+}
+
+$cmpStat = ''
+$cmpHtml = ''
 if ($script:Comparison) {
-    $cp = $script:Comparison
-    $d = $cp.scoreDelta; $dCol = if ($d -gt 0) { 'var(--ok)' } elseif ($d -lt 0) { 'var(--bad)' } else { 'var(--muted)' }
-    $dTxt = if ($d -gt 0) { "+$d" } else { "$d" }
-    $bDate = ([datetime]$cp.baseline.generated).ToString('yyyy-MM-dd HH:mm')
-    # score trend (inline SVG)
+    $cp = $script:Comparison; $d = [int]$cp.scoreDelta
+    $dTone = if ($d -gt 0) { 'ok' } elseif ($d -lt 0) { 'bad' } else { 'info' }; $dTxt = if ($d -gt 0) { "+$d" } else { "$d" }
+    $cmpStat = "<div class='$dTone'><b>$dTxt</b><span>Since last scan</span></div>"
     $h = @($cp.history); $svg = ''
-    if ($h.Count -ge 2) {
-        $svgW = 520; $svgH = 90; $step = $svgW / ($h.Count - 1)
-        $pts = for ($i = 0; $i -lt $h.Count; $i++) { '{0:0},{1:0}' -f ($i * $step), ($svgH - 6 - ($svgH - 12) * [int]$h[$i].score / 100) }
-        $dots = for ($i = 0; $i -lt $h.Count; $i++) { $y = $svgH - 6 - ($svgH - 12) * [int]$h[$i].score / 100; "<circle cx='$('{0:0}' -f ($i * $step))' cy='$('{0:0}' -f $y)' r='4' style='fill:var(--accent)'><title>$(([datetime]$h[$i].generated).ToString('yyyy-MM-dd')): $($h[$i].score)</title></circle>" }
-        $svg = "<svg viewBox='-8 0 536 $svgH' style='width:100%;height:$($svgH)px'><polyline points='$($pts -join ' ')' fill='none' style='stroke:var(--accent)' stroke-width='2.5'/>$($dots -join '')</svg>"
+    if ($h.Count -ge 2) {   # score trend
+        $pts = @(); $marks = ''
+        for ($i = 0; $i -lt $h.Count; $i++) {
+            $x = [int](35 + 490 / ($h.Count - 1) * $i); $yy = [int](104 - 76 * [int]$h[$i].score / 100); $pts += "$x,$yy"
+            $marks += "<circle cx='$x' cy='$yy' r='4'/><text x='$x' y='$($yy - 11)' class='v'>$($h[$i].score)</text>"
+            if ($h.Count -le 6 -or $i -eq 0 -or $i -eq $h.Count - 1) { $marks += "<text x='$x' y='128'>$(([datetime]$h[$i].generated).ToString('yyyy-MM-dd'))</text>" }
+        }
+        $svg = "<svg class='trend' viewBox='0 0 560 134'><line x1='0' x2='560' y1='104' y2='104'/><polyline points='$($pts -join ' ')'/>$marks</svg>"
     }
-    function Get-CmpList($items, $col, $title, $fmt) {
-        if (-not @($items).Count) { return '' }
-        $li = ($items | Select-Object -First 25 | ForEach-Object { "<li>$(& $fmt $_)</li>" }) -join ''
-        "<div class='card' style='padding:16px 20px'><b style='color:$col'>$title ($(@($items).Count))</b><ul class='ev' style='margin:8px 0 0'>$li</ul></div>"
+    $lists = foreach ($l in @(@('new','New problems','bad'), @('worse','Got worse','bad'), @('fixed','Fixed','ok'), @('improved','Improved','warn'), @('stillOpen','Still open','info'))) {
+        $items = @($cp.($l[0]) | Where-Object { $_ }); if (-not $items.Count) { continue }
+        "<div class='card $($l[2])'><h4>$($l[1]) <small>$($items.Count)</small></h4><ul>" + (($items | ForEach-Object {
+            "<li>$(HtmlEnc $_.check) <small>$(if ($l[0] -eq 'stillOpen') { "$($_.status) &middot; $($_.days) day(s)" } else { "$($_.from) &rarr; $($_.to)" })</small></li>" }) -join '') + "</ul></div>"
     }
     $notes = @()
-    if ($cp.methodChanged) { $notes += 'The compliance calculation changed since the earlier scan (weighted per control from v3.0.2), so compliance percentages are not compared.' }
-    if ($cp.adminMismatch) { $notes += 'One of the two scans ran without administrator rights, so some differences may come from limited access rather than real changes.' }
-    if (@($cp.newChecks).Count) { $notes += "$(@($cp.newChecks).Count) check(s) did not exist in the earlier version and are shown as issues, not as new problems: $(HtmlEnc ((@($cp.newChecks) | Select-Object -First 8) -join ', '))." }
-    $lists = (Get-CmpList $cp.fixed 'var(--ok)' 'Fixed' { param($x) "$(HtmlEnc $x.check) <span class='muted'>($($x.from) &rarr; Pass)</span>" }) +
-             (Get-CmpList $cp.new 'var(--bad)' 'New problems' { param($x) "$(HtmlEnc $x.check) <span class='muted'>(Pass &rarr; $($x.to))</span>" }) +
-             (Get-CmpList $cp.worse 'var(--bad)' 'Got worse' { param($x) "$(HtmlEnc $x.check) <span class='muted'>($($x.from) &rarr; $($x.to))</span>" }) +
-             (Get-CmpList $cp.improved 'var(--warn)' 'Improved' { param($x) "$(HtmlEnc $x.check) <span class='muted'>($($x.from) &rarr; $($x.to))</span>" }) +
-             (Get-CmpList $cp.stillOpen 'var(--muted)' 'Still open' { param($x) "$(HtmlEnc $x.check) <span class='muted'>($($x.status), $($x.days) day(s))</span>" })
-    "<h2>Changes since the last scan</h2><div class='card' style='display:grid;grid-template-columns:200px 1fr;gap:24px;align-items:center'>" +
-        "<div><div class='muted'>Compared with $bDate</div><div style='font-size:42px;font-weight:700;color:$dCol'>$dTxt</div><div class='muted'>score $($cp.baseline.score) &rarr; $Score</div></div><div>$svg</div></div>" +
-        "<div style='display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px'>$lists</div>" +
-        $(if ($notes) { "<p class='muted'>$($notes -join '<br>')</p>" } else { '' })
+    if ($cp.methodChanged) { $notes += 'The compliance calculation changed since the earlier scan, so compliance percentages are not compared.' }
+    if ($cp.adminMismatch) { $notes += 'One of the two scans ran without administrator rights, so some differences may come from limited access.' }
+    if (@($cp.newChecks | Where-Object { $_ }).Count) { $notes += "Checks that did not exist in the earlier version: $(HtmlEnc (@($cp.newChecks) -join ', '))" }
+    $cmpHtml = "<section><h2>Changes since the last scan</h2><div class='card cmp'><div><small>Compared with $(([datetime]$cp.baseline.generated).ToString('yyyy-MM-dd HH:mm'))</small><b class='$dTone'>$dTxt</b><small>Score $($cp.baseline.score) &rarr; $Score</small></div>$svg</div>" +
+        "<div class='lists'>$($lists -join '')</div>" + (($notes | ForEach-Object { "<p class='note'>$_</p>" }) -join '') + "</section>"
 }
-}
-$gaugeColor = if ($Score -ge 85) { 'var(--ok)' } elseif ($Score -ge 65) { 'var(--warn)' } else { 'var(--bad)' }
+$rTone = switch ($Rating) { 'Good' { 'ok' } 'Fair' { 'warn' } default { 'bad' } }
+$headline = switch ($Rating) { 'Good' { 'This device is well protected' } 'Fair' { 'This device needs some attention' } 'Poor' { 'This device has serious gaps' } default { 'This device needs action now' } }
+$dash = (326.7 * $Score / 100).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
 
-$cssDark  = '--bg:#121214;--panel:#1C1C1F;--panel2:#26262A;--line:#34343A;--text:#DCDCE1;--strong:#F5F5F7;--muted:#A0A0A8;--accent:#2DD4BF;--ok:#3DBE74;--warn:#E8A814;--bad:#FF6161;--ok-fill:#1B7A43;--warn-fill:#E8A814;--bad-fill:#C8102E;--info-fill:#5D666B;--soft:rgba(45,212,191,.12);color-scheme:dark'
-$cssLight = '--bg:#F4F6F7;--panel:#FFFFFF;--panel2:#E9EDEF;--line:#CDD4D8;--text:#2A3033;--strong:#1A1D1F;--muted:#5D666B;--accent:#0F766E;--ok:#1B7A43;--warn:#8F5D00;--bad:#C8102E;--ok-fill:#1B7A43;--warn-fill:#E8A814;--bad-fill:#C8102E;--info-fill:#5D666B;--soft:rgba(15,118,110,.09);color-scheme:light'
+# the app reads this style sheet too (gui/ReportExport.cs)
+$reportCss = @'
+/*report-css*/
+:root{--bg:#0F1012;--panel:#18191C;--panel2:#222428;--line:#303238;--text:#D9DADF;--strong:#F6F7F8;--muted:#9FA3AB;--accent:#2DD4BF;--soft:rgba(45,212,191,.08);--ok:#3DBE74;--warn:#E8A814;--bad:#FF6161;--info:#9FA3AB;--amber:#E8A814;color-scheme:dark}
+:root[data-theme=light]{--bg:#F3F5F6;--panel:#FFF;--panel2:#EDF1F2;--line:#D9DFE2;--text:#30373B;--strong:#14181A;--muted:#5D666B;--accent:#0F766E;--soft:#EDF7F5;--ok:#1B7A43;--warn:#8F5D00;--bad:#C8102E;--info:#5D666B;--amber:#D18A00;color-scheme:light}
+*{box-sizing:border-box;margin:0;padding:0}
+html{background:var(--bg);scrollbar-color:var(--line) var(--bg)}
+body{font:14px/1.65 "Segoe UI",Tahoma,Arial,sans-serif;color:var(--text)}
+[dir=rtl] body{line-height:1.8}
+main{max-width:1040px;margin:0 auto;padding:28px 28px 48px}
+.ok{--c:var(--ok);--f:var(--ok)}.warn{--c:var(--warn);--f:var(--amber)}.bad{--c:var(--bad);--f:var(--bad)}.info{--c:var(--info);--f:var(--info)}
+h1,h2,h3,h4,h5,b{color:var(--strong)}
+small{color:var(--muted);font-size:12px;font-weight:400}
+li,p,dd,td{overflow-wrap:anywhere}
+main>header{display:flex;align-items:center;gap:14px;margin-bottom:20px}
+.logo{width:44px;height:44px;flex:none}
+main>header div b{display:block;font-size:20px;line-height:1.25}
+main>header div span{color:var(--muted)}
+main>header p{margin-inline-start:auto;text-align:end;font-size:12.5px;line-height:1.55;color:var(--muted)}
+main>header p b,main>header p span{display:block}
+section{margin-top:34px}
+h2{font-size:20px;line-height:1.4;margin-bottom:14px}
+h2 small,h3 small,h4 small,summary small{display:inline-block;background:var(--panel2);border-radius:20px;padding:0 9px;margin-inline-start:4px;font-size:12px;line-height:20px;vertical-align:middle}
+.hero,.card,.prio,article,details{background:var(--panel);border:1px solid var(--line);border-radius:16px}
+.hero{display:grid;grid-template-columns:168px 1fr 220px;gap:30px;align-items:center;padding:26px 28px;margin-top:0}
+.gauge{position:relative;text-align:center}
+.gauge svg{display:block;width:100%;transform:rotate(-90deg)}
+.gauge circle{fill:none;stroke:var(--panel2);stroke-width:9}
+.gauge .on{stroke:var(--f);stroke-linecap:round}
+.gauge div{position:absolute;inset:0 0 auto;height:168px;display:flex;flex-direction:column;justify-content:center;line-height:1.1}
+.gauge b{font-size:50px;font-weight:700}
+.gauge div span{font-size:12px;color:var(--muted);margin-top:4px}
+.gauge em{display:block;margin-top:6px;font-style:normal;font-weight:700;color:var(--c)}
+h1{font-size:23px;line-height:1.4}
+.sum p{color:var(--muted);margin:4px 0 16px}
+.stats{display:flex;flex-wrap:wrap;gap:10px}
+.stats div{flex:1;min-width:76px;background:var(--panel2);border-radius:12px;padding:9px 12px;line-height:1.35}
+.stats b{display:block;font-size:23px;color:var(--c)}
+.stats span{font-size:12px;color:var(--muted)}
+.meters{border-inline-start:1px solid var(--line);padding-inline-start:26px}
+.meters h3{font-size:14px;margin-bottom:8px}
+.meter{margin-bottom:12px}
+.meter div{display:flex;justify-content:space-between;font-size:13px}
+.meter i{display:block;height:7px;border-radius:7px;background:var(--panel2);overflow:hidden;margin-top:4px}
+.meter u{display:block;height:100%;border-radius:7px;background:var(--f)}
+.pill{flex:none;display:inline-block;border-radius:20px;padding:1px 11px;font-size:12px;font-weight:600;line-height:20px;color:#FFF;background:#5D666B}
+.pill.bad{background:#C8102E}.pill.warn{background:#E8A814;color:#1A1D1F}.pill.ok{background:#1B7A43}
+.prio{list-style:none;counter-reset:n;padding:4px 22px}
+.prio li{counter-increment:n;display:grid;grid-template-columns:34px 1fr auto;column-gap:10px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}
+.prio li:first-child{border-top:0}
+.prio li:before{content:counter(n);grid-row:span 2;width:30px;height:30px;border-radius:50%;background:var(--soft);color:var(--accent);font-weight:700;line-height:30px;text-align:center}
+.prio a{text-decoration:none}.prio a:hover b{color:var(--accent)}
+.prio p{grid-column:2/4;color:var(--muted);font-size:13px;line-height:1.6}
+.grp{display:flex;align-items:center;gap:8px;font-size:15px;margin:24px 0 10px}
+.grp:before{content:"";width:10px;height:10px;border-radius:50%;background:var(--f)}
+article{padding:18px 20px;margin-bottom:12px;scroll-margin-top:16px}
+article:target{border-color:var(--accent)}
+.top{display:flex;align-items:center;gap:10px}
+.top h4{font-size:16px;line-height:1.5}
+.cat{margin-inline-start:auto;color:var(--muted);font-size:12.5px;white-space:nowrap}
+.det{margin-top:2px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:12px;font-size:13.5px}
+.cols>div:only-child{grid-column:1/3}
+.fix{background:var(--soft);border-radius:12px;padding:12px 16px 14px}
+.fix h5{color:var(--accent)}
+h5{font-size:12.5px;font-weight:700;margin:12px 0 2px;color:var(--muted)}
+.cols>div>h5:first-child{margin-top:0}
+.cols:has(.fix)>div:not(.fix){padding-top:12px}
+ul,ol{padding-inline-start:20px}
+.cols li{margin:3px 0}.cols li::marker{color:var(--muted)}
+.fix li::marker{color:var(--accent);font-weight:700}
+code{display:block;direction:ltr;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 11px;margin-top:4px;color:var(--strong);font:12.5px/1.5 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+article footer{margin-top:12px;padding-top:9px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+.card{padding:18px 20px}
+.cmp{display:grid;grid-template-columns:180px 1fr;gap:24px;align-items:center;margin-bottom:14px}
+.cmp>div>*{display:block}.cmp>div>b{font-size:40px;line-height:1.3;color:var(--c)}
+.trend{width:100%;max-height:150px}
+.trend line{stroke:var(--line)}.trend polyline{fill:none;stroke:var(--accent);stroke-width:2.5}.trend circle{fill:var(--accent)}
+.trend text{fill:var(--muted);font-size:11px;text-anchor:middle}.trend .v{fill:var(--strong);font-weight:700}
+.lists{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+.card h4{font-size:15px;margin-bottom:6px;color:var(--c,var(--strong))}
+.card li{margin:4px 0}
+.note{color:var(--muted);font-size:12.5px;margin-top:10px}.card .note{margin:0 0 10px}
+.ctl{display:flex;flex-wrap:wrap;gap:6px}
+.ctl span{min-width:58px;text-align:center;background:var(--panel2);border-bottom:3px solid var(--f);border-radius:8px;padding:4px 7px;font-size:12px;line-height:1.45;color:var(--text)}
+.ctl b{display:block;font-size:12.5px}
+details{margin-bottom:12px;padding:0 20px}
+summary{cursor:pointer;padding:14px 0;font-weight:600;color:var(--strong)}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:14px}
+td{padding:8px 0;padding-inline-end:14px;border-top:1px solid var(--line);vertical-align:top}
+td:first-child{white-space:nowrap;width:92px}td:nth-child(2){width:30%;color:var(--strong)}td small{display:block}
+tr.cat th{text-align:start;padding:14px 0 6px;color:var(--accent);font-size:13px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--f);margin-inline-end:7px}
+dl{display:grid;grid-template-columns:repeat(3,1fr);gap:12px 20px;padding-bottom:18px}
+dt{color:var(--muted);font-size:12px}dd{color:var(--strong)}
+.end{margin-top:30px;color:var(--muted);font-size:12px;text-align:center}
+@media screen and (max-width:820px){main{padding:18px 14px}.hero{grid-template-columns:1fr;justify-items:center;text-align:center}.gauge{width:168px}.hero>div:not(.gauge){width:100%}.meters{border:0;padding:0}.cols,.lists,.cmp{grid-template-columns:1fr}.cols>div:only-child{grid-column:auto}dl{grid-template-columns:1fr 1fr}.top{flex-wrap:wrap}}
+@page{size:A4;margin:13mm 12mm 15mm;@bottom-center{content:counter(page) " / " counter(pages);font:9px "Segoe UI",sans-serif;color:#5D666B}}
+@media print{
+:root,:root[data-theme]{--bg:#FFF;--panel:#FFF;--panel2:#EDF1F2;--line:#D9DFE2;--text:#30373B;--strong:#14181A;--muted:#5D666B;--accent:#0F766E;--soft:#EDF7F5;--ok:#1B7A43;--warn:#8F5D00;--bad:#C8102E;--info:#5D666B;--amber:#D18A00;color-scheme:light}
+*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body,[dir=rtl] body{font-size:11px;line-height:1.55}main{max-width:none;padding:0}
+section{margin-top:22px}.brk{break-before:page;margin-top:0}
+h2,h3,h4,h5,.top,summary,tr.cat{break-after:avoid}
+.card,.hero,.prio li,tr,dl div,code,li,.cols p{break-inside:avoid}article,.fix{box-decoration-break:clone;-webkit-box-decoration-break:clone}.det{break-after:avoid}article footer{break-before:avoid}
+.hero{grid-template-columns:130px 1fr 165px;gap:20px;padding:18px}.gauge div{height:130px}.gauge b{font-size:40px}h1{font-size:18px}h2{font-size:16px}.top h4{font-size:13.5px}
+.cols{font-size:11px;gap:12px;margin-top:8px}article{padding:11px 14px;margin-bottom:9px}.fix{padding:8px 12px 10px}.cols:has(.fix)>div:not(.fix){padding-top:8px}h5{font-size:11px;margin-top:7px}.cols li{margin:1px 0}article footer{margin-top:8px;padding-top:6px}.prio p{font-size:11px}.prio li{padding:9px 0}.stats{gap:7px}.stats div{min-width:0;padding:7px 9px}.stats b{font-size:18px}.stats span,.gauge div span{font-size:10px}td{padding:5px 0;padding-inline-end:12px}code{font-size:10.5px}table{font-size:11px}small,.note,.cat,article footer,.pill{font-size:10.5px}
+details::details-content{content-visibility:visible;height:auto}
+}
+/*end-css*/
+'@
 
 $html = @"
-<!DOCTYPE html><html lang="en" data-theme="$($Theme.ToLower())"><head><meta charset="utf-8">
-<title>SecuLens Report - $(HtmlEnc $env:COMPUTERNAME)</title>
-<style>
- :root{$cssDark} :root[data-theme=light]{$cssLight}
- *{box-sizing:border-box}
- html{scrollbar-color:var(--line) var(--bg);scrollbar-width:thin}
- body{margin:0;font-family:Inter,Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--text)}
- header{background:var(--panel);border-bottom:3px solid var(--accent);padding:28px 48px;display:flex;justify-content:space-between;align-items:center}
- .logo{font-size:34px;font-weight:800;color:var(--strong);letter-spacing:2px}
- .tag{font-size:12px;color:var(--muted);letter-spacing:3px;text-transform:uppercase}
- main{padding:32px 48px;max-width:1200px;margin:auto}
- .grid{display:grid;grid-template-columns:260px 1fr;gap:24px}
- .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:24px}
- .score{font-size:64px;font-weight:800;color:$gaugeColor;text-align:center}.rating{text-align:center;color:var(--strong);font-weight:600}
- .counts{display:flex;justify-content:space-around;margin-top:16px;font-size:13px;font-weight:600}
- .sys{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;font-size:14px}
- h2{color:var(--strong);border-left:4px solid var(--accent);padding-left:12px;margin:32px 0 14px}
- table{width:100%;border-collapse:collapse;font-size:14px;background:var(--panel);border-radius:14px;overflow:hidden}
- th{background:var(--panel2);color:var(--strong);text-align:left;padding:12px} td{padding:12px;border-top:1px solid var(--line);vertical-align:top}
- .pill{color:#fff;padding:3px 10px;border-radius:20px;font-size:12px;font-weight:600}
- .muted{color:var(--muted);font-size:13px}
- .prio{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 26px 18px 40px} .prio li{margin:10px 0}
- .fcard{background:var(--panel);border:1px solid var(--line);border-left:5px solid;border-radius:12px;padding:18px 22px;margin:14px 0}
- .fhead{display:flex;gap:10px;align-items:center;font-size:16px;color:var(--strong)}
- .found{margin:10px 0 6px}
- .fcard h4{margin:14px 0 6px;color:var(--strong);font-size:13px;text-transform:uppercase;letter-spacing:1px}
- .fcard p,.fcard li{font-size:14px;line-height:1.55}
- .fcard li,.fcard p,.muted{overflow-wrap:anywhere}
- .rc{background:var(--soft);border:1px solid var(--accent);border-radius:10px;padding:12px 14px;margin:10px 0;color:var(--strong)} .rc b{color:var(--accent)}
- code{display:block;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;color:var(--strong);font-family:Consolas,monospace;font-size:13px;white-space:pre-wrap}
- footer{text-align:center;color:var(--muted);padding:30px;font-size:13px;border-top:1px solid var(--line);margin-top:40px}
- @media print{:root,:root[data-theme]{$cssLight;--bg:#FFFFFF}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
-</style></head><body>
-<header><div style="display:flex;gap:18px;align-items:center"><svg width="64" height="64" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="3" y="3" width="94" height="94" rx="18" fill="#1A1A1A" stroke="#3a3a3a" stroke-width="3"/><circle cx="45" cy="45" r="22" fill="none" stroke="#FFFFFF" stroke-width="8"/><path d="M62 62 L80 80" stroke="#2DD4BF" stroke-width="10" stroke-linecap="round"/></svg><div><div class="logo">SecuLens</div><div class="tag">Endpoint security check</div></div></div></div>
-<div style="color:var(--strong);text-align:right"><b>SecuLens - Endpoint Security Report</b><br><span class="muted">$(Get-Date -Format 'yyyy-MM-dd HH:mm')</span></div></header>
-<main>
-<div class="grid">
- <div class="card"><div class="score">$Score</div><div class="rating">$Rating</div>
-  <div class="counts"><span style="color:var(--ok)">$($Summary.pass) Pass</span><span style="color:var(--warn)">$($Summary.warning) Warn</span><span style="color:var(--bad)">$($Summary.fail) Fail</span></div></div>
- <div class="card"><div class="sys">$sysHtml</div></div>
-</div>
+<!DOCTYPE html><html lang="en" data-theme="$($Theme.ToLower())"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SecuLens - $(HtmlEnc $env:COMPUTERNAME)</title>
+<style>$reportCss</style></head><body><main>
+<header><svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><rect x="3" y="3" width="94" height="94" rx="20" fill="#0c0c0e"/><circle cx="45" cy="45" r="22" fill="none" stroke="#fff" stroke-width="8"/><path d="M62 62 80 80" stroke="#2dd4bf" stroke-width="10" stroke-linecap="round"/></svg>
+<div><b>SecuLens</b><span>Endpoint security report</span></div><p><b>$(HtmlEnc $env:COMPUTERNAME)</b><span>$(HtmlEnc "$($SystemInfo.osName) $($SystemInfo.displayVersion)")</span><span>$(Get-Date -Format 'yyyy-MM-dd HH:mm')</span></p></header>
+<section class="hero"><div class="gauge $rTone"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="52"/><circle cx="60" cy="60" r="52" class="on" stroke-dasharray="$dash 327"/></svg><div><b>$Score</b><span>out of 100</span></div><em>$Rating</em></div>
+<div class="sum"><h1>$headline</h1><p>The scan ran $(@($Findings).Count) checks. Start with the priorities below, then work through the issues in order.</p>
+<div class="stats"><div class="bad"><b>$($Summary.fail)</b><span>Failed</span></div><div class="warn"><b>$($Summary.warning)</b><span>Warnings</span></div><div class="ok"><b>$($Summary.pass)</b><span>Passed</span></div>$cmpStat</div></div>
+<div class="meters"><h3>Compliance</h3>$(Get-Bar 'NCA ECC' $Compliance.ncaEcc.percent)$(Get-Bar 'CIS Controls v8' $Compliance.cis.percent)<small>Indicative</small></div></section>
+$(if ($prioHtml) { "<section><h2>Start here</h2><ol class='prio'>$prioHtml</ol></section>" })
+<section class="brk"><h2>Issues and how to fix them <small>$($issues.Count)</small></h2>
+$($cardsHtml -join "`n")
+</section>
 $cmpHtml
-<h2>Compliance</h2>
-<div style="display:grid;grid-template-columns:1fr 1fr;gap:24px">$($ctlHtml -join '')</div>
-<p class="muted">Indicative mapping for awareness; formal compliance requires review by a GRC specialist.</p>
-<h2>Top priorities</h2>
-<ol class="prio">$prioHtml</ol>
-<h2>Issues and how to fix them ($($issues.Count))</h2>
-$cardsHtml
-<h2>Checks passed and information</h2>
-<table><tr><th>Status</th><th>Category</th><th>Check</th></tr>
+<section><h2>Compliance</h2><div class="lists">$($ctlHtml -join '')</div><p class="note">Indicative mapping for awareness; formal compliance requires a qualified assessor.</p></section>
+<section><h2>Details</h2><details><summary>Passed checks and information <small>$($rest.Count)</small></summary><table>
 $passHtml
-</table>
-<p class="muted">Label: $(HtmlEnc $ReportLabel) &middot; Consent confirmed by $(HtmlEnc $SystemInfo.userName) &middot; Read-only checks, no changes were made.</p>
-</main>
-<footer>SecuLens</footer>
-</body></html>
+</table></details><details><summary>Device information</summary><dl>$sysHtml</dl></details></section>
+<footer class="end">Label: $(HtmlEnc $ReportLabel) &middot; Consent confirmed by $(HtmlEnc $SystemInfo.userName) &middot; The scan is read-only and changed nothing on this device. &middot; SecuLens $AgentVersion</footer>
+</main></body></html>
 "@
 [IO.File]::WriteAllText("$base.html", $html, $Utf8NoBom)
 

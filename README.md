@@ -1,6 +1,6 @@
 # SecuLens
 
-Read-only security health check for Windows 10 and 11, with an English and Arabic interface.
+Security health check for Windows 10 and 11, with an English and Arabic interface.
 
 ## What it does
 
@@ -10,10 +10,11 @@ Read-only security health check for Windows 10 and 11, with an English and Arabi
 - Compares each scan with the earlier reports of the same computer.
 - Shows results in English or Arabic, in a dark or light theme.
 - Opens previous reports, and searches and filters issues and installed software.
+- Uninstalls programs you added, one at a time and only after you confirm, using the program's own uninstaller. Windows components, drivers and shared runtimes are protected.
 - Exports the report to PDF (uses the installed Microsoft Edge or Google Chrome, offline).
 - Saves an HTML and a JSON report in `Documents\SecuLens Reports`.
 
-It changes no Windows settings and installs nothing. Reports stay on the computer. The app only remembers the chosen theme, in `%LOCALAPPDATA%\SecuLens\settings.txt`.
+The scan is read-only: it changes no Windows settings and installs nothing. Reports stay on the computer. The app only remembers the chosen theme, in `%LOCALAPPDATA%\SecuLens\settings.txt`.
 
 If the administrator prompt is approved with another account, browsers, folders and personal settings are still checked for the signed-in user.
 

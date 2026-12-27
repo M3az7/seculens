@@ -1,0 +1,752 @@
+// In-app report dashboard: sidebar navigation + cards, charts and issue details.
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace SecuLens
+{
+    // ---------------------------------------------------------------- report model (from the agent JSON)
+    static class Txt { public static string E(string s) { return (s ?? "").Replace("&", "&&"); } }
+
+    class Finding
+    {
+        public string Category, Check, Status, Severity, Detail, RootCause, Why, Verify, Reference;
+        public List<string> Evidence = new List<string>(), Steps = new List<string>();
+        public double Weight = 2;
+    }
+
+    class Report
+    {
+        public Dictionary<string, object> Raw, SysInfo, Summary;
+        public List<Finding> Findings = new List<Finding>();
+        public List<string[]> Software = new List<string[]>();
+        public List<Ctl> Nca = new List<Ctl>(), Cis = new List<Ctl>();
+        public class Ctl { public string Id, Status; public int Pct, P, W, F; }
+        public class Chg { public string Check, From, To; public int Days; }
+        public class Cmp
+        {
+            public DateTime BaseDate; public int BaseScore, Delta; public bool MethodChanged, AdminMismatch;
+            public List<Chg> Fixed = new List<Chg>(), New = new List<Chg>(), Worse = new List<Chg>(), Improved = new List<Chg>(), Open = new List<Chg>();
+            public List<string> NewChecks = new List<string>();
+            public List<KeyValuePair<DateTime, int>> History = new List<KeyValuePair<DateTime, int>>();
+        }
+        public Cmp Comparison;
+        static DateTime Dt(string v) { DateTime d; return DateTime.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out d) ? d.ToLocalTime() : DateTime.MinValue; }
+        public int Score, Fail, Warn, Pass; public string Rating = "", Agent = "", Generated = "";
+        public int NcaPct, CisPct;
+
+        static string S(Dictionary<string, object> d, string k) { object v; return d != null && d.TryGetValue(k, out v) && v != null ? Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) : ""; }
+        static Dictionary<string, object> D(Dictionary<string, object> d, string k) { object v; return d != null && d.TryGetValue(k, out v) ? v as Dictionary<string, object> : null; }
+        static IEnumerable<object> A(Dictionary<string, object> d, string k) { object v; if (d != null && d.TryGetValue(k, out v) && v is System.Collections.IEnumerable && !(v is string)) foreach (var x in (System.Collections.IEnumerable)v) yield return x; }
+        static int I(Dictionary<string, object> d, string k) { double r; double.TryParse(S(d, k), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out r); return (int)Math.Round(r); }
+
+        public static Report Load(string path)
+        {
+            var js = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            var text = System.IO.File.ReadAllText(path).TrimStart('﻿');
+            var raw = js.DeserializeObject(text) as Dictionary<string, object>;
+            var r = new Report { Raw = raw, SysInfo = D(raw, "system"), Summary = D(raw, "summary") };
+            r.Score = I(r.Summary, "score"); r.Rating = S(r.Summary, "rating"); r.Fail = I(r.Summary, "fail"); r.Warn = I(r.Summary, "warning"); r.Pass = I(r.Summary, "pass");
+            r.Agent = S(raw, "agent"); r.Generated = S(raw, "generatedAt");
+            foreach (var o in A(raw, "findings"))
+            {
+                var f = o as Dictionary<string, object>; if (f == null) continue;
+                var x = new Finding { Category = S(f, "category"), Check = S(f, "check"), Status = S(f, "status"), Severity = S(f, "severity"), Detail = S(f, "detail"),
+                    RootCause = S(f, "rootCause"), Why = S(f, "why"), Verify = S(f, "verify"), Reference = S(f, "reference") };
+                foreach (var e in A(f, "evidence")) x.Evidence.Add(Convert.ToString(e));
+                foreach (var e in A(f, "steps")) x.Steps.Add(Convert.ToString(e));
+                if (x.Steps.Count == 0 && S(f, "recommendation").Length > 0) x.Steps.Add(S(f, "recommendation"));
+                double w; if (double.TryParse(S(f, "weight"), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out w)) x.Weight = w;
+                r.Findings.Add(x);
+            }
+            foreach (var o in A(raw, "software")) { var sw = o as Dictionary<string, object>; if (sw != null) r.Software.Add(new[] { S(sw, "name"), S(sw, "version"), S(sw, "publisher") }); }
+            var comp = D(raw, "compliance");
+            foreach (var pair in new[] { Tuple.Create("ncaEcc", r.Nca), Tuple.Create("cis", r.Cis) })
+            {
+                var c = D(comp, pair.Item1);
+                foreach (var o in A(c, "controls"))
+                {
+                    var cc = o as Dictionary<string, object>; if (cc == null) continue;
+                    bool ok = S(cc, "passed").ToLower() == "true";
+                    var st = S(cc, "status"); if (st.Length == 0) st = ok ? "compliant" : "non-compliant";   // reports before 3.0.2
+                    pair.Item2.Add(new Ctl { Id = S(cc, "id"), Status = st, Pct = cc.ContainsKey("percent") ? I(cc, "percent") : (ok ? 100 : 0), P = I(cc, "pass"), W = I(cc, "warning"), F = I(cc, "fail") });
+                }
+                if (pair.Item1 == "ncaEcc") r.NcaPct = I(c, "percent"); else r.CisPct = I(c, "percent");
+            }
+            var cm = D(raw, "comparison");
+            if (cm != null)
+            {
+                var c = new Cmp(); var bl = D(cm, "baseline");
+                c.BaseDate = Dt(S(bl, "generated")); c.BaseScore = I(bl, "score"); c.Delta = I(cm, "scoreDelta");
+                c.MethodChanged = S(cm, "methodChanged").ToLower() == "true"; c.AdminMismatch = S(cm, "adminMismatch").ToLower() == "true";
+                foreach (var pr in new[] { Tuple.Create("fixed", c.Fixed), Tuple.Create("new", c.New), Tuple.Create("worse", c.Worse), Tuple.Create("improved", c.Improved), Tuple.Create("stillOpen", c.Open) })
+                    foreach (var o in A(cm, pr.Item1)) { var d = o as Dictionary<string, object>; if (d != null) pr.Item2.Add(new Chg { Check = S(d, "check"), From = S(d, "from"), To = S(d, pr.Item1 == "stillOpen" ? "status" : "to"), Days = I(d, "days") }); }
+                foreach (var o in A(cm, "newChecks")) c.NewChecks.Add(Convert.ToString(o));
+                foreach (var o in A(cm, "history")) { var d = o as Dictionary<string, object>; if (d != null) c.History.Add(new KeyValuePair<DateTime, int>(Dt(S(d, "generated")), I(d, "score"))); }
+                r.Comparison = c;
+            }
+            return r;
+        }
+
+        public string Sys(string k) { return S(SysInfo, k); }
+
+        static readonly Dictionary<string, int> sev = new Dictionary<string, int> { { "Critical", 4 }, { "High", 3 }, { "Medium", 2 }, { "Low", 1 }, { "None", 0 } };
+        public static int SevRank(string s) { int v; return sev.TryGetValue(s ?? "", out v) ? v : 0; }
+        public IEnumerable<Finding> Issues()
+        {
+            return Findings.Where(f => f.Status == "Fail" || f.Status == "Warning")
+                .OrderBy(f => f.Status == "Fail" ? 0 : 1).ThenByDescending(f => SevRank(f.Severity) * f.Weight);
+        }
+    }
+
+    // ---------------------------------------------------------------- small painted building blocks
+    class Card : Panel
+    {
+        public string Title = "";
+        public Card()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Theme.Bg; Padding = new Padding(18, Title.Length > 0 ? 44 : 16, 18, 16);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics; Theme.Hq(g);
+            using (var p = Theme.Round(new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), 14))
+            {
+                using (var b = new SolidBrush(Theme.Surface)) g.FillPath(b, p);
+                using (var pen = new Pen(Theme.Border)) g.DrawPath(pen, p);
+            }
+            if (Title.Length > 0)
+            {
+                bool rtl = RightToLeft == RightToLeft.Yes;
+                using (var f = Theme.F(10.5f, FontStyle.Bold))
+                    TextRenderer.DrawText(g, Title, f, new Rectangle(18, 14, Width - 36, 22), Theme.Text, rtl ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left);
+            }
+            base.OnPaint(e);
+        }
+    }
+
+    // ---------------------------------------------------------------- dashboard
+    class Dashboard : Panel
+    {
+        readonly Report r; readonly Str s; readonly Action<string> act;
+        Panel nav, content, clip; DarkScroll bar; string page = "overview";
+        readonly Dictionary<string, Label> navItems = new Dictionary<string, Label>();
+        const int NavW = 210;
+
+        public Dashboard(Report report, Str str, Action<string> action)
+        {
+            r = report; s = str; act = action;
+            BackColor = Theme.Bg; Dock = DockStyle.Fill;
+            // The native Windows scrollbar is pushed outside a clipping panel and replaced by DarkScroll (themed).
+            content = new Panel { AutoScroll = true, BackColor = Theme.Bg, Padding = new Padding(24, 18, 24, 24), Location = Point.Empty };
+            clip = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
+            clip.Controls.Add(content);
+            clip.Resize += delegate { content.Size = new Size(clip.Width + SystemInformation.VerticalScrollBarWidth, clip.Height + SystemInformation.HorizontalScrollBarHeight); };
+            bar = new DarkScroll(content) { Dock = DockStyle.Right };
+            var host = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
+            host.Controls.Add(clip); host.Controls.Add(bar);
+            nav = new Panel { Dock = DockStyle.Right, Width = NavW, BackColor = Color.FromArgb(22, 22, 24) };
+            if (!s.Ar) nav.Dock = DockStyle.Left;
+            Controls.Add(host); Controls.Add(nav);
+            BuildNav(); Show(Environment.GetEnvironmentVariable("SECULENS_PREVIEW_PAGE") ?? "overview");
+        }
+
+        // ---- navigation
+        void BuildNav()
+        {
+            nav.Paint += (o, e) => { using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, s.Ar ? 0 : nav.Width - 1, 0, s.Ar ? 0 : nav.Width - 1, nav.Height); };
+            int compFails = r.Findings.Count(f => f.Category == "Compromise" && f.Status == "Fail");
+            var items = new[] {
+                Tuple.Create("overview", s.T("Dashboard", "لوحة المعلومات"), ""),
+                Tuple.Create("issues", s.T("Issues & fixes", "المشاكل والحلول"), (r.Fail + r.Warn).ToString()),
+                Tuple.Create("compromise", s.T("Compromise signs", "مؤشرات الاختراق"), compFails > 0 ? compFails.ToString() : ""),
+                Tuple.Create("compliance", s.T("Compliance", "الامتثال"), ""),
+                Tuple.Create("changes", s.T("Changes", "المقارنة"), r.Comparison == null ? "" : (r.Comparison.Delta > 0 ? "+" : "") + r.Comparison.Delta),
+                Tuple.Create("software", s.T("Software", "البرامج"), r.Software.Count.ToString()),
+                Tuple.Create("device", s.T("Device", "الجهاز"), "") };
+            int y = 18;
+            AddNavHeader(s.T("REPORT", "التقرير"), ref y);
+            foreach (var it in items) AddNavItem(it.Item1, it.Item2, it.Item3, ref y);
+            y += 14; AddNavHeader(s.T("ACTIONS", "إجراءات"), ref y);
+            AddNavAction(s.T("Full report (HTML)", "التقرير الكامل (HTML)"), "html", ref y);
+            AddNavAction(s.T("Open folder", "فتح المجلد"), "folder", ref y);
+            AddNavAction(s.T("New scan", "فحص جديد"), "rescan", ref y);
+            AddNavAction(s.T("Close", "إغلاق"), "close", ref y);
+            var ver = new Label { Text = r.Agent, Font = Theme.F(7.5f), ForeColor = Theme.Muted, AutoSize = false, Size = new Size(NavW - 32, 18),
+                Location = new Point(16, 600), TextAlign = s.Ar ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft, Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
+            nav.Controls.Add(ver);
+        }
+
+        void AddNavHeader(string text, ref int y)
+        {
+            nav.Controls.Add(new Label { Text = text, Font = Theme.F(7.5f, FontStyle.Bold), ForeColor = Theme.Muted, Location = new Point(16, y), Size = new Size(NavW - 32, 18),
+                TextAlign = s.Ar ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft });
+            y += 22;
+        }
+
+        void AddNavItem(string key, string text, string badge, ref int y)
+        {
+            var l = new Label { Text = "", Location = new Point(10, y), Size = new Size(NavW - 20, 36), Cursor = Cursors.Hand, BackColor = Color.Transparent };
+            l.Paint += (o, e) =>
+            {
+                var g = e.Graphics; Theme.Hq(g); bool on = page == key;
+                if (on) using (var p = Theme.Round(new RectangleF(0, 0, l.Width - 1, l.Height - 1), 9)) using (var b = new SolidBrush(Theme.Surface2)) g.FillPath(b, p);
+                if (on) using (var b = new SolidBrush(Theme.Red)) g.FillRectangle(b, s.Ar ? l.Width - 3 : 0, 8, 3, l.Height - 16);
+                var tf = TextFormatFlags.VerticalCenter | (s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left);
+                using (var f = Theme.F(9.5f, on ? FontStyle.Bold : FontStyle.Regular)) TextRenderer.DrawText(g, text, f, new Rectangle(14, 0, l.Width - 28, l.Height), on ? Theme.Text : Color.FromArgb(200, 200, 205), tf | TextFormatFlags.NoPrefix);
+                if (badge.Length > 0)
+                {
+                    var bc = key == "compromise" ? Theme.Red : Theme.Surface2;
+                    var bx = s.Ar ? 10 : l.Width - 42;
+                    using (var p = Theme.Round(new RectangleF(bx, 9, 32, 18), 9)) using (var b = new SolidBrush(on && key != "compromise" ? Theme.Border : bc)) g.FillPath(b, p);
+                    using (var f = Theme.F(7.5f, FontStyle.Bold)) TextRenderer.DrawText(g, badge, f, new Rectangle(bx, 9, 32, 18), Theme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                }
+            };
+            l.Click += delegate { Show(key); };
+            navItems[key] = l; nav.Controls.Add(l); y += 38;
+        }
+
+        void AddNavAction(string text, string key, ref int y)
+        {
+            var l = new Label { Text = text, UseMnemonic = false, Location = new Point(10, y), Size = new Size(NavW - 20, 30), Cursor = Cursors.Hand, ForeColor = Color.FromArgb(200, 200, 205),
+                Font = Theme.F(9f), TextAlign = s.Ar ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft, Padding = new Padding(14, 0, 14, 0) };
+            l.MouseEnter += delegate { l.ForeColor = Theme.Red; }; l.MouseLeave += delegate { l.ForeColor = Color.FromArgb(200, 200, 205); };
+            l.Click += delegate { act(key); };
+            nav.Controls.Add(l); y += 30;
+        }
+
+        void Show(string key)
+        {
+            page = key; foreach (var l in navItems.Values) l.Invalidate();
+            content.SuspendLayout();
+            foreach (Control c in content.Controls) c.Dispose();
+            content.Controls.Clear(); content.AutoScrollPosition = new Point(0, 0);
+            int w = clip.ClientSize.Width - 48; if (w < 400) w = 860;
+            int y = 18;
+            switch (key)
+            {
+                case "overview": Overview(w, ref y); break;
+                case "issues": IssueList(r.Issues().ToList(), s.T("Issues and how to fix them", "المشاكل وطريقة حلها"), w, ref y, true); break;
+                case "compromise": IssueList(r.Findings.Where(f => f.Category == "Compromise").OrderBy(f => f.Status == "Fail" ? 0 : f.Status == "Warning" ? 1 : 2).ToList(), s.T("Signs of compromise", "مؤشرات الاختراق"), w, ref y, false); break;
+                case "compliance": Compliance(w, ref y); break;
+                case "changes": ChangesPage(w, ref y); break;
+                case "software": SoftwarePage(w, ref y); break;
+                default: DevicePage(w, ref y); break;
+            }
+            content.Controls.Add(new Panel { Location = new Point(0, y), Size = new Size(10, 24), BackColor = Theme.Bg });
+            content.ResumeLayout();
+            bar.Invalidate();
+        }
+
+        Label PageTitle(string title, string sub, int w, ref int y)
+        {
+            var a = s.Ar ? ContentAlignment.TopRight : ContentAlignment.TopLeft;
+            content.Controls.Add(new Label { Text = title, Font = Theme.F(17f, FontStyle.Bold), ForeColor = Theme.Text, Location = new Point(24, y), Size = new Size(w, 34), TextAlign = a });
+            y += 36;
+            var l = new Label { Text = sub, Font = Theme.F(8.5f), ForeColor = Theme.Muted, Location = new Point(24, y), Size = new Size(w, 20), TextAlign = a };
+            content.Controls.Add(l); y += 30; return l;
+        }
+
+        Card AddCard(string title, int x, int y, int w, int h)
+        {
+            var c = new Card { Title = title, Location = new Point(24 + x, y), Size = new Size(w, h), RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No };
+            content.Controls.Add(c); return c;
+        }
+
+        static Color StatusColor(string st) { return st == "Fail" ? Theme.Red : st == "Warning" ? Theme.Amber : st == "Pass" ? Theme.Green : Theme.Muted; }
+        Color RatingColor() { return r.Rating == "Good" ? Theme.Green : r.Rating == "Fair" ? Theme.Amber : Theme.Red; }
+        string RatingText() { return r.Rating == "Good" ? s.T("Good", "جيد") : r.Rating == "Fair" ? s.T("Fair", "متوسط") : r.Rating == "Poor" ? s.T("Poor", "ضعيف") : s.T("Critical", "حرج"); }
+
+        // ---- overview page
+        void Overview(int w, ref int y)
+        {
+            string when = r.Generated.Length >= 16 ? r.Generated.Substring(0, 16).Replace("T", " ") : r.Generated;
+            PageTitle(s.T("Device security dashboard", "لوحة أمان الجهاز"), r.Sys("computerName") + "  ·  " + r.Sys("osName") + " " + r.Sys("displayVersion") + "  ·  " + s.T("scanned ", "تاريخ الفحص ") + when, w, ref y);
+
+            int gap = 14, cw = (w - gap * 3) / 4, ch = 170;
+            int[] xs = Enumerable.Range(0, 4).Select(i => s.Ar ? (3 - i) * (cw + gap) : i * (cw + gap)).ToArray();
+
+            // score
+            var c1 = AddCard(s.T("Security score", "درجة الأمان"), xs[0], y, cw, ch);
+            var ring = new Ring { Location = new Point((cw - 120) / 2, 36), Size = new Size(120, 120), Value = r.Score / 100f, Center = r.Score.ToString(), Sub = RatingText(), Accent = RatingColor() };
+            c1.Controls.Add(ring);
+
+            // issues counts
+            var c2 = AddCard(s.T("Findings", "النتائج"), xs[1], y, cw, ch);
+            c2.Paint += (o, e) =>
+            {
+                var g = e.Graphics; Theme.Hq(g);
+                var rows = new[] { Tuple.Create(r.Fail, s.T("Critical / failed", "حرجة / فاشلة"), Theme.Red), Tuple.Create(r.Warn, s.T("To improve", "تحتاج تحسين"), Theme.Amber), Tuple.Create(r.Pass, s.T("Passed", "سليمة"), Theme.Green) };
+                int total = Math.Max(1, r.Fail + r.Warn + r.Pass), yy = 50;
+                foreach (var row in rows)
+                {
+                    var tf = s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left;
+                    using (var f = Theme.F(9f)) TextRenderer.DrawText(g, row.Item2, f, new Rectangle(18, yy, cw - 80, 18), Theme.Muted, tf);
+                    using (var f = Theme.F(11f, FontStyle.Bold)) TextRenderer.DrawText(g, row.Item1.ToString(), f, new Rectangle(18, yy - 2, cw - 36, 20), Theme.Text, s.Ar ? TextFormatFlags.Left : TextFormatFlags.Right);
+                    float bw = (cw - 36) * row.Item1 / (float)total;
+                    using (var b = new SolidBrush(Theme.Surface2)) using (var p = Theme.Round(new RectangleF(18, yy + 22, cw - 36, 6), 3)) g.FillPath(b, p);
+                    if (bw > 2) using (var b = new SolidBrush(row.Item3)) using (var p = Theme.Round(new RectangleF(s.Ar ? 18 + (cw - 36) - bw : 18, yy + 22, bw, 6), 3)) g.FillPath(b, p);
+                    yy += 38;
+                }
+            };
+
+            // compromise status
+            var comp = r.Findings.Where(f => f.Category == "Compromise").ToList();
+            int cf = comp.Count(f => f.Status == "Fail"), cwn = comp.Count(f => f.Status == "Warning");
+            var c3 = AddCard(s.T("Compromise check", "فحص الاختراق"), xs[2], y, cw, ch);
+            c3.Cursor = Cursors.Hand; c3.Click += delegate { Show("compromise"); };
+            c3.Paint += (o, e) =>
+            {
+                var g = e.Graphics; Theme.Hq(g);
+                var col = cf > 0 ? Theme.Red : cwn > 0 ? Theme.Amber : Theme.Green;
+                using (var b = new SolidBrush(Color.FromArgb(40, col))) g.FillEllipse(b, cw / 2f - 26, 44, 52, 52);
+                using (var b = new SolidBrush(col)) g.FillEllipse(b, cw / 2f - 9, 61, 18, 18);
+                string t1 = cf > 0 ? s.T("Possible compromise", "اختراق محتمل") : cwn > 0 ? s.T("Needs review", "يحتاج مراجعة") : s.T("No signs of compromise", "لا توجد مؤشرات اختراق");
+                string t2 = s.T(comp.Count + " indicators checked", "تم فحص " + comp.Count + " مؤشر");
+                using (var f = Theme.F(10f, FontStyle.Bold)) TextRenderer.DrawText(g, t1, f, new Rectangle(8, 106, cw - 16, 22), col, TextFormatFlags.HorizontalCenter);
+                using (var f = Theme.F(8.5f)) TextRenderer.DrawText(g, t2, f, new Rectangle(8, 130, cw - 16, 18), Theme.Muted, TextFormatFlags.HorizontalCenter);
+            };
+
+            // compliance
+            var c4 = AddCard(s.T("Compliance indicators", "مؤشرات الامتثال"), xs[3], y, cw, ch);
+            c4.Cursor = Cursors.Hand; c4.Click += delegate { Show("compliance"); };
+            c4.Paint += (o, e) =>
+            {
+                var g = e.Graphics; Theme.Hq(g); int yy = 52;
+                foreach (var it in new[] { Tuple.Create("NCA ECC", r.NcaPct), Tuple.Create("CIS v8", r.CisPct) })
+                {
+                    var col = it.Item2 >= 80 ? Theme.Green : it.Item2 >= 60 ? Theme.Amber : Theme.Red;
+                    using (var f = Theme.F(9f)) TextRenderer.DrawText(g, it.Item1, f, new Rectangle(18, yy, cw - 36, 18), Theme.Muted, s.Ar ? TextFormatFlags.Right : TextFormatFlags.Left);
+                    using (var f = Theme.F(14f, FontStyle.Bold)) TextRenderer.DrawText(g, it.Item2 + "%", f, new Rectangle(18, yy - 6, cw - 36, 26), Theme.Text, s.Ar ? TextFormatFlags.Left : TextFormatFlags.Right);
+                    using (var b = new SolidBrush(Theme.Surface2)) using (var p = Theme.Round(new RectangleF(18, yy + 26, cw - 36, 6), 3)) g.FillPath(b, p);
+                    float bw = (cw - 36) * it.Item2 / 100f;
+                    if (bw > 2) using (var b = new SolidBrush(col)) using (var p = Theme.Round(new RectangleF(s.Ar ? 18 + (cw - 36) - bw : 18, yy + 26, bw, 6), 3)) g.FillPath(b, p);
+                    yy += 48;
+                }
+                using (var f = Theme.F(7.5f)) TextRenderer.DrawText(g, s.T("Indicative mapping", "ربط استرشادي"), f, new Rectangle(18, ch - 26, cw - 36, 16), Theme.Muted, s.Ar ? TextFormatFlags.Right : TextFormatFlags.Left);
+            };
+            y += ch + gap;
+
+            // category chart + priorities
+            var cats = r.Findings.Where(f => f.Status == "Pass" || f.Status == "Warning" || f.Status == "Fail").GroupBy(f => f.Category)
+                .Select(gr => new { Name = gr.Key, P = gr.Count(f => f.Status == "Pass"), W = gr.Count(f => f.Status == "Warning"), F = gr.Count(f => f.Status == "Fail") })
+                .OrderByDescending(c => c.F * 3 + c.W).ToList();
+            int lw = (w - gap) * 55 / 100, rw = w - gap - lw, h2 = Math.Max(300, 56 + cats.Count * 28);
+            var cc = AddCard(s.T("Results by category", "النتائج حسب الفئة"), s.Ar ? rw + gap : 0, y, lw, h2);
+            cc.Paint += (o, e) =>
+            {
+                var g = e.Graphics; Theme.Hq(g); int yy = 50, labelW = 120, bwMax = lw - labelW - 70;
+                foreach (var c in cats)
+                {
+                    int tot = c.P + c.W + c.F; if (tot == 0) continue;
+                    var tf = s.Ar ? TextFormatFlags.Right : TextFormatFlags.Left;
+                    int lx = s.Ar ? lw - 18 - labelW : 18, bx = s.Ar ? 52 : 18 + labelW;
+                    using (var f = Theme.F(8.5f)) TextRenderer.DrawText(g, CatName(c.Name), f, new Rectangle(lx, yy, labelW, 18), Color.FromArgb(210, 210, 215), tf | TextFormatFlags.EndEllipsis);
+                    float x0 = bx; float unit = bwMax / (float)Math.Max(1, cats.Max(k => k.P + k.W + k.F));
+                    foreach (var seg in new[] { Tuple.Create(c.F, Theme.Red), Tuple.Create(c.W, Theme.Amber), Tuple.Create(c.P, Theme.Green) })
+                    {
+                        if (seg.Item1 == 0) continue; float sw = seg.Item1 * unit;
+                        using (var b = new SolidBrush(seg.Item2)) g.FillRectangle(b, x0, yy + 3, Math.Max(2, sw - 2), 12);
+                        x0 += sw;
+                    }
+                    using (var f = Theme.F(8f)) TextRenderer.DrawText(g, c.F + "/" + c.W + "/" + c.P, f, new Rectangle((int)x0 + 6, yy, 60, 18), Theme.Muted, TextFormatFlags.Left);
+                    yy += 28;
+                }
+            };
+            var pc = AddCard(s.T("Top priorities", "أهم الأولويات"), s.Ar ? 0 : lw + gap, y, rw, h2);
+            int py = 48;
+            foreach (var f in r.Issues().Take(6))
+            {
+                var row = new Panel { Location = new Point(12, py), Size = new Size(rw - 24, 40), BackColor = Theme.Surface, Cursor = Cursors.Hand };
+                var ff = f;
+                row.Paint += (o, e) =>
+                {
+                    var g = e.Graphics; Theme.Hq(g);
+                    var col = StatusColor(ff.Status); int dx = s.Ar ? row.Width - 14 : 6;
+                    using (var b = new SolidBrush(col)) g.FillEllipse(b, dx, 6, 8, 8);
+                    var tf = s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left;
+                    using (var fo = Theme.F(9f, FontStyle.Bold)) TextRenderer.DrawText(g, Txt.E(ff.Check), fo, new Rectangle(20, 0, row.Width - 30, 18), Theme.Text, tf | TextFormatFlags.EndEllipsis);
+                    using (var fo = Theme.F(8f)) TextRenderer.DrawText(g, Txt.E(ff.RootCause.Length > 0 ? ff.RootCause : ff.Detail), fo, new Rectangle(20, 18, row.Width - 30, 18), Theme.Muted, tf | TextFormatFlags.EndEllipsis);
+                };
+                row.Click += delegate { Show("issues"); };
+                pc.Controls.Add(row); py += 44;
+            }
+            y += h2 + gap;
+
+            // device + where the report is saved
+            var dc = AddCard(s.T("This device", "هذا الجهاز"), s.Ar ? rw + gap : 0, y, lw, 150);
+            AddKv(dc, new[] { Tuple.Create(s.T("Model", "الطراز"), r.Sys("manufacturer") + " " + r.Sys("model")), Tuple.Create(s.T("Processor", "المعالج"), r.Sys("cpu")),
+                Tuple.Create(s.T("Memory", "الذاكرة"), r.Sys("ramGB") + " GB"), Tuple.Create("Windows", r.Sys("osName") + " " + r.Sys("build")) }, lw);
+            var uc = AddCard(s.T("Copy of the report", "نسخة التقرير"), s.Ar ? 0 : lw + gap, y, rw, 150);
+            uc.Paint += (o, e) =>
+            {
+                var g = e.Graphics; Theme.Hq(g);
+                var col = Theme.Muted;
+                string t1 = s.T("Saved on this device only", "محفوظ على هذا الجهاز فقط");
+                string t2 = "Documents\\SecuLens Reports";
+                var tf = TextFormatFlags.WordBreak | (s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left);
+                using (var b = new SolidBrush(col)) g.FillEllipse(b, s.Ar ? rw - 30 : 18, 56, 10, 10);
+                using (var f = Theme.F(10f, FontStyle.Bold)) TextRenderer.DrawText(g, t1, f, new Rectangle(s.Ar ? 18 : 36, 50, rw - 60, 22), Theme.Text, tf);
+                using (var f = Theme.F(8.5f)) TextRenderer.DrawText(g, t2, f, new Rectangle(18, 78, rw - 36, 60), Theme.Muted, tf);
+            };
+            y += 150 + gap;
+        }
+
+        void AddKv(Card c, Tuple<string, string>[] kv, int w)
+        {
+            c.Paint += (o, e) =>
+            {
+                var g = e.Graphics; int yy = 48;
+                foreach (var p in kv)
+                {
+                    var tf = s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left;
+                    int kx = s.Ar ? w - 18 - 110 : 18, vx = s.Ar ? 18 : 130;
+                    using (var f = Theme.F(8.5f)) TextRenderer.DrawText(g, p.Item1, f, new Rectangle(kx, yy, 110, 18), Theme.Muted, tf);
+                    using (var f = Theme.F(8.5f)) TextRenderer.DrawText(g, p.Item2, f, new Rectangle(vx, yy, w - 150, 18), Theme.Text, tf | TextFormatFlags.EndEllipsis);
+                    yy += 24;
+                }
+            };
+        }
+
+        string CatName(string c)
+        {
+            if (!s.Ar) return c;
+            var m = new Dictionary<string, string> { { "Updates", "التحديثات" }, { "Antivirus", "مكافحة الفيروسات" }, { "Firewall", "الجدار الناري" }, { "Encryption", "التشفير" },
+                { "Accounts", "الحسابات" }, { "Network", "الشبكة" }, { "Hardening", "التقوية" }, { "Software", "البرامج" }, { "Browsers", "المتصفحات" }, { "Office", "أوفيس" },
+                { "Logging", "السجلات" }, { "Identity", "الهوية" }, { "EDR", "EDR" }, { "Compromise", "مؤشرات الاختراق" }, { "Ransomware", "الحماية من الفدية" }, { "Data", "البيانات" } };
+            string v; return m.TryGetValue(c, out v) ? v : c;
+        }
+
+        // ---- issues page with expandable cards
+        void IssueList(List<Finding> list, string title, int w, ref int y, bool onlyIssues)
+        {
+            PageTitle(title, s.T(list.Count + " item(s) - click a card to see evidence, root cause and fix steps", list.Count + " عنصر - اضغط على البطاقة لعرض الأدلة والسبب وخطوات الحل"), w, ref y);
+            int startY = y;
+            var cards = new List<IssueCard>();
+            foreach (var f in list)
+            {
+                var ic = new IssueCard(f, s, w) { Location = new Point(24, y) };
+                ic.Toggled += delegate { Relayout(cards, startY); };
+                content.Controls.Add(ic); cards.Add(ic); y += ic.Height + 10;
+            }
+            if (cards.Count > 0 && Environment.GetEnvironmentVariable("SECULENS_PREVIEW_PAGE") != null) { cards[0].Toggle(); y = startY; foreach (var cd in cards) y += cd.Height + 10; }
+            if (list.Count == 0)
+                content.Controls.Add(new Label { Text = s.T("Nothing to show.", "لا يوجد شيء."), ForeColor = Theme.Muted, Font = Theme.F(10f), Location = new Point(24, y), Size = new Size(w, 24) });
+        }
+
+        void Relayout(List<IssueCard> cards, int startY)
+        {
+            content.SuspendLayout();
+            int y = startY + content.AutoScrollPosition.Y;
+            foreach (var c in cards) { c.Top = y; y += c.Height + 10; }
+            content.ResumeLayout();
+        }
+
+        // ---- compliance page
+        void Compliance(int w, ref int y)
+        {
+            PageTitle(s.T("Compliance indicators", "مؤشرات الامتثال"), s.T("Indicative mapping of endpoint results - formal compliance requires a qualified assessor.", "ربط استرشادي لنتائج الجهاز - الامتثال الرسمي يحتاج مقيّم معتمد."), w, ref y);
+            foreach (var blk in new[] { Tuple.Create("NCA ECC", r.Nca, r.NcaPct), Tuple.Create("CIS Controls v8", r.Cis, r.CisPct) })
+            {
+                var items = blk.Item2;
+                int cw = 96, ch = 46, gap = 8;
+                int perRow = Math.Max(1, (w - 36 + gap) / (cw + gap)), rows = (items.Count + perRow - 1) / perRow, h = 96 + rows * (ch + gap);
+                int nOk = items.Count(k => k.Status == "compliant"), nPart = items.Count(k => k.Status == "partial"), nBad = items.Count - nOk - nPart;
+                var c = AddCard(blk.Item1 + "  -  " + blk.Item3 + "%", 0, y, w, h);
+                string legend = s.T(nOk + " compliant  ·  " + nPart + " partial  ·  " + nBad + " non-compliant",
+                                    nOk + " ملتزم  ·  " + nPart + " جزئي  ·  " + nBad + " غير ملتزم");
+                c.Paint += (o, e) =>
+                {
+                    var g = e.Graphics; Theme.Hq(g);
+                    var tf = TextFormatFlags.VerticalCenter | (s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left);
+                    using (var f = Theme.F(8.5f)) TextRenderer.DrawText(g, legend, f, new Rectangle(18, 42, w - 36, 20), Theme.Muted, tf);
+                    // overall bar
+                    using (var p = Theme.Round(new RectangleF(18, 66, w - 36, 6), 3)) using (var b = new SolidBrush(Theme.Surface2)) g.FillPath(b, p);
+                    float bw = Math.Max(6, (w - 36) * blk.Item3 / 100f);
+                    var barCol = blk.Item3 >= 80 ? Theme.Green : blk.Item3 >= 50 ? Theme.Amber : Theme.Red;
+                    using (var p = Theme.Round(new RectangleF(s.Ar ? w - 18 - bw : 18, 66, bw, 6), 3)) using (var b = new SolidBrush(barCol)) g.FillPath(b, p);
+                    for (int i = 0; i < items.Count; i++)
+                    {
+                        int col = i % perRow, row = i / perRow;
+                        float x = s.Ar ? w - 18 - cw - col * (cw + gap) : 18 + col * (cw + gap), yy = 86 + row * (ch + gap);
+                        var it = items[i];
+                        var sc = it.Status == "compliant" ? Theme.Green : it.Status == "partial" ? Theme.Amber : Theme.Red;
+                        using (var p = Theme.Round(new RectangleF(x, yy, cw, ch), 10)) using (var b = new SolidBrush(Theme.Surface2)) g.FillPath(b, p);
+                        using (var b = new SolidBrush(sc)) g.FillRectangle(b, s.Ar ? x + cw - 4 : x, yy + 10, 3, ch - 20);
+                        using (var f = Theme.F(8.5f, FontStyle.Bold)) TextRenderer.DrawText(g, it.Id, f, new Rectangle((int)x + 10, (int)yy + 5, cw - 20, 18), Theme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                        using (var f = Theme.F(8f, FontStyle.Bold)) TextRenderer.DrawText(g, it.Pct + "%", f, new Rectangle((int)x + 10, (int)yy + 23, cw - 20, 18), sc, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                    }
+                };
+                y += h + 14;
+            }
+            var note = new Label { Text = s.T("Each control: pass = 1, warning = ½, fail = 0 across all its checks. Compliant = 80%+ with no fail; below 50% = non-compliant.",
+                                              "كل ضابط: ناجح = 1، تحذير = ½، فشل = 0 على كل فحوصاته. ملتزم = 80% فأكثر وبدون فشل، وأقل من 50% = غير ملتزم."),
+                Font = Theme.F(8f), ForeColor = Theme.Muted, Location = new Point(24, y), Size = new Size(w, 34), TextAlign = s.Ar ? ContentAlignment.TopRight : ContentAlignment.TopLeft };
+            content.Controls.Add(note); y += 40;
+        }
+
+
+        // ---- changes since the last scan
+        void ChangesPage(int w, ref int y)
+        {
+            var c = r.Comparison;
+            if (c == null)
+            {
+                PageTitle(s.T("Changes since the last scan", "التغييرات منذ آخر فحص"), s.T("This is the first scan saved for this device.", "هذا أول فحص محفوظ لهذا الجهاز."), w, ref y);
+                var e0 = AddCard("", 0, y, w, 70);
+                e0.Paint += (o, e) => { using (var f = Theme.F(9.5f)) TextRenderer.DrawText(e.Graphics, s.T("Run another scan later and SecuLens will show what was fixed, what is new and how the score changed.", "شغّل فحصاً آخر لاحقاً وسيعرض SecuLens ما تم إصلاحه وما ظهر جديداً وتغيّر الدرجة."), f, new Rectangle(18, 0, w - 36, 70), Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | (s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left)); };
+                y += 84; return;
+            }
+            PageTitle(s.T("Changes since the last scan", "التغييرات منذ آخر فحص"), s.T("Compared with the scan of ", "مقارنة بفحص ") + c.BaseDate.ToString("yyyy-MM-dd HH:mm"), w, ref y);
+            var tf = s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left;
+            // score delta + trend
+            var top = AddCard("", 0, y, w, 150);
+            var hist = c.History;
+            top.Paint += (o, e) =>
+            {
+                var g = e.Graphics; Theme.Hq(g);
+                var col = c.Delta > 0 ? Theme.Green : c.Delta < 0 ? Theme.Red : Theme.Muted;
+                int lx = s.Ar ? w - 200 : 22;
+                using (var f = Theme.F(30f, FontStyle.Bold)) TextRenderer.DrawText(g, (c.Delta > 0 ? "+" : "") + c.Delta, f, new Rectangle(lx, 26, 180, 56), col, tf | TextFormatFlags.VerticalCenter);
+                using (var f = Theme.F(9f)) TextRenderer.DrawText(g, s.T("score " + c.BaseScore + "  →  " + r.Score, "الدرجة " + c.BaseScore + "  ←  " + r.Score), f, new Rectangle(lx, 86, 180, 22), Theme.Muted, tf);
+                if (hist.Count < 2) return;
+                int gx = s.Ar ? 30 : 230, gw = w - 260, gy = 26, gh = 98;
+                using (var pen = new Pen(Theme.Border) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dot })
+                    foreach (int lvl in new[] { 0, 50, 100 }) { float yy = gy + gh - gh * lvl / 100f; g.DrawLine(pen, gx, yy, gx + gw, yy); }
+                var pts = new PointF[hist.Count];
+                for (int i = 0; i < hist.Count; i++)
+                {
+                    float px = s.Ar ? gx + gw - gw * i / (float)(hist.Count - 1) : gx + gw * i / (float)(hist.Count - 1);
+                    pts[i] = new PointF(px, gy + gh - gh * hist[i].Value / 100f);
+                }
+                using (var pen = new Pen(Theme.Red, 2.5f)) g.DrawLines(pen, pts);
+                for (int i = 0; i < pts.Length; i++)
+                {
+                    using (var b = new SolidBrush(Theme.Red)) g.FillEllipse(b, pts[i].X - 4, pts[i].Y - 4, 8, 8);
+                    using (var f = Theme.F(7.5f)) TextRenderer.DrawText(g, hist[i].Value.ToString(), f, new Rectangle((int)pts[i].X - 20, (int)pts[i].Y - 22, 40, 16), Theme.Text, TextFormatFlags.HorizontalCenter);
+                }
+            };
+            y += 164;
+            // notes
+            var notes = new List<string>();
+            if (c.MethodChanged) notes.Add(s.T("The compliance calculation changed since the earlier scan, so compliance percentages are not compared.", "تغيّرت طريقة حساب الامتثال منذ الفحص السابق، لذلك لا تُقارن نسب الامتثال."));
+            if (c.AdminMismatch) notes.Add(s.T("One of the two scans ran without administrator rights - some differences may come from limited access.", "أحد الفحصين تم بدون صلاحيات المدير - بعض الفروق قد تكون بسبب نقص الصلاحيات."));
+            if (c.NewChecks.Count > 0) notes.Add(s.T(c.NewChecks.Count + " check(s) are new in this version and are not counted as new problems.", c.NewChecks.Count + " فحص جديد في هذه النسخة ولا يُحسب كمشكلة جديدة."));
+            if (notes.Count > 0)
+            {
+                var nl = new Label { Text = string.Join("\n", notes.ToArray()), Font = Theme.F(8.5f), ForeColor = Theme.Amber, Location = new Point(24, y), Size = new Size(w, 18 * notes.Count + 6),
+                    TextAlign = s.Ar ? ContentAlignment.TopRight : ContentAlignment.TopLeft, RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No };
+                content.Controls.Add(nl); y += 18 * notes.Count + 14;
+            }
+            Func<string, string> st = x => x == "Fail" ? s.T("Fail", "فشل") : x == "Warning" ? s.T("Warning", "تحذير") : x == "Pass" ? s.T("Pass", "ناجح") : x;
+            var groups = new[] {
+                Tuple.Create(s.T("Fixed", "تم إصلاحها"), c.Fixed, Theme.Green, false),
+                Tuple.Create(s.T("New problems", "مشاكل جديدة"), c.New, Theme.Red, false),
+                Tuple.Create(s.T("Got worse", "ساءت"), c.Worse, Theme.Red, false),
+                Tuple.Create(s.T("Improved", "تحسّنت"), c.Improved, Theme.Amber, false),
+                Tuple.Create(s.T("Still open", "ما زالت مفتوحة"), c.Open, Theme.Muted, true) };
+            foreach (var gr in groups)
+            {
+                if (gr.Item2.Count == 0) continue;
+                var items = gr.Item2.Take(40).ToList(); var color = gr.Item3; bool open = gr.Item4;
+                var card = AddCard(gr.Item1 + "  (" + gr.Item2.Count + ")", 0, y, w, 52 + items.Count * 26);
+                card.Paint += (o, e) =>
+                {
+                    var g = e.Graphics; Theme.Hq(g);
+                    for (int i = 0; i < items.Count; i++)
+                    {
+                        var it = items[i]; int yy = 46 + i * 26;
+                        var dc = open ? (it.To == "Fail" ? Theme.Red : Theme.Amber) : color;
+                        using (var b = new SolidBrush(dc)) g.FillEllipse(b, s.Ar ? w - 28 : 20, yy + 8, 8, 8);
+                        string tail = open ? st(it.To) + "  ·  " + (it.Days > 0 ? s.T(it.Days + " day(s)", it.Days + " يوم") : s.T("since this scan", "من هذا الفحص"))
+                                           : st(it.From) + (s.Ar ? "  ←  " : "  →  ") + st(it.To);
+                        using (var f = Theme.F(9f)) TextRenderer.DrawText(g, it.Check, f, new Rectangle(36, yy, w - 72 - 220, 24), Theme.Text, tf | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                        using (var f = Theme.F(8.5f)) TextRenderer.DrawText(g, tail, f, new Rectangle(s.Ar ? 20 : w - 20 - 220, yy, 220, 24), Theme.Muted, (s.Ar ? TextFormatFlags.Left | TextFormatFlags.RightToLeft : TextFormatFlags.Right) | TextFormatFlags.VerticalCenter);
+                    }
+                };
+                y += 52 + items.Count * 26 + 14;
+            }
+        }
+
+        // ---- software page
+        void SoftwarePage(int w, ref int y)
+        {
+            PageTitle(s.T("Installed software", "البرامج المثبتة"), s.T(r.Software.Count + " programs", r.Software.Count + " برنامج"), w, ref y);
+            var lv = new ListView { View = View.Details, FullRowSelect = true, Location = new Point(24, y), Size = new Size(w, 470), BackColor = Theme.Surface, ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.None, Font = Theme.F(9f), HeaderStyle = ColumnHeaderStyle.Nonclickable, RightToLeftLayout = s.Ar, RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No };
+            lv.Columns.Add(s.T("Name", "الاسم"), w * 50 / 100); lv.Columns.Add(s.T("Version", "الإصدار"), w * 18 / 100); lv.Columns.Add(s.T("Publisher", "الناشر"), w * 30 / 100);
+            foreach (var sw in r.Software) lv.Items.Add(new ListViewItem(sw));
+            lv.HandleCreated += delegate { DarkScroll.DarkNative(lv); };   // dark native scrollbar inside the list (Windows 10 1809+)
+            content.Controls.Add(lv); y += 480;
+        }
+
+        // ---- device page
+        void DevicePage(int w, ref int y)
+        {
+            PageTitle(s.T("Device information", "معلومات الجهاز"), r.Sys("computerName"), w, ref y);
+            var keys = r.SysInfo != null ? r.SysInfo.Keys.ToList() : new List<string>();
+            var c = AddCard("", 0, y, w, 30 + keys.Count * 26);
+            c.Paint += (o, e) =>
+            {
+                var g = e.Graphics; int yy = 16;
+                foreach (var k in keys)
+                {
+                    var tf = s.Ar ? TextFormatFlags.Right : TextFormatFlags.Left;
+                    using (var f = Theme.F(9f)) TextRenderer.DrawText(g, k, f, new Rectangle(s.Ar ? w - 220 : 18, yy, 200, 20), Theme.Muted, tf);
+                    using (var f = Theme.F(9f)) TextRenderer.DrawText(g, r.Sys(k), f, new Rectangle(s.Ar ? 18 : 230, yy, w - 250, 20), Theme.Text, tf | TextFormatFlags.EndEllipsis);
+                    yy += 26;
+                }
+            };
+            y += 30 + keys.Count * 26;
+        }
+    }
+
+    // ---------------------------------------------------------------- one issue, collapsible
+    class IssueCard : Control
+    {
+        readonly Finding f; readonly Str s; bool open; public event EventHandler Toggled;
+        const int Collapsed = 66;
+        public IssueCard(Finding finding, Str str, int width)
+        {
+            f = finding; s = str; Width = width; Height = Collapsed; Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        }
+        protected override void OnClick(EventArgs e)
+        {
+            Toggle();
+            base.OnClick(e);
+        }
+        public void Toggle()
+        {
+            open = !open;
+            Height = open ? Measure() : Collapsed; Invalidate();
+            if (Toggled != null) Toggled(this, EventArgs.Empty);
+        }
+
+        List<Tuple<string, string, Color, bool>> Blocks()
+        {
+            var b = new List<Tuple<string, string, Color, bool>>();
+            if (f.RootCause.Length > 0) b.Add(Tuple.Create(s.T("Root cause", "السبب الجذري"), Txt.E(f.RootCause), Color.FromArgb(255, 120, 135), true));
+            if (f.Evidence.Count > 0) b.Add(Tuple.Create(s.T("Evidence", "الأدلة"), Txt.E(string.Join("\n", f.Evidence.Take(8).Select(x => "•  " + x))), Theme.Text, false));
+            if (f.Why.Length > 0) b.Add(Tuple.Create(s.T("Why it matters", "لماذا هذا مهم"), Txt.E(f.Why), Theme.Text, false));
+            if (f.Steps.Count > 0) b.Add(Tuple.Create(s.T("How to fix", "طريقة الحل"), Txt.E(string.Join("\n", f.Steps.Select((x, i) => (i + 1) + ".  " + x))), Theme.Text, false));
+            if (f.Verify.Length > 0) b.Add(Tuple.Create(s.T("Verify", "التحقق"), Txt.E(f.Verify), Color.FromArgb(220, 220, 225), false));
+            return b;
+        }
+
+        int Measure()
+        {
+            int h = Collapsed + 6, tw = Width - 48;
+            using (var g = CreateGraphics())
+                foreach (var b in Blocks())
+                {
+                    using (var f1 = Theme.F(8.5f)) h += 22 + TextRenderer.MeasureText(g, b.Item2, f1, new Size(tw, 2000), TextFormatFlags.WordBreak).Height + 12;
+                }
+            return h + 8;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics; Theme.Hq(g);
+            var col = f.Status == "Fail" ? Theme.Red : f.Status == "Warning" ? Theme.Amber : f.Status == "Pass" ? Theme.Green : Theme.Muted;
+            using (var p = Theme.Round(new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), 12))
+            {
+                using (var b = new SolidBrush(Theme.Surface)) g.FillPath(b, p);
+                using (var pen = new Pen(Theme.Border)) g.DrawPath(pen, p);
+            }
+            using (var b = new SolidBrush(col)) g.FillRectangle(b, s.Ar ? Width - 4 : 0, 12, 4, Collapsed - 24);
+            var tf = s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left;
+            string pill = f.Status == "Fail" ? s.T("Fail", "فشل") : f.Status == "Warning" ? s.T("Warning", "تحذير") : f.Status == "Pass" ? s.T("Pass", "سليم") : f.Status;
+            int px = s.Ar ? Width - 18 - 64 : 18;
+            using (var p = Theme.Round(new RectangleF(px, 12, 64, 20), 10)) using (var b = new SolidBrush(col)) g.FillPath(b, p);
+            using (var fo = Theme.F(8f, FontStyle.Bold)) TextRenderer.DrawText(g, pill, fo, new Rectangle(px, 12, 64, 20), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            using (var fo = Theme.F(10.5f, FontStyle.Bold)) TextRenderer.DrawText(g, Txt.E(f.Check), fo, new Rectangle(s.Ar ? 160 : 92, 10, Width - 260, 24), Theme.Text, tf | TextFormatFlags.EndEllipsis);
+            using (var fo = Theme.F(8f)) TextRenderer.DrawText(g, f.Category + "  ·  " + f.Severity, fo, new Rectangle(s.Ar ? 18 : Width - 170, 14, 150, 18), Theme.Muted, s.Ar ? TextFormatFlags.Left : TextFormatFlags.Right);
+            using (var fo = Theme.F(8.5f)) TextRenderer.DrawText(g, Txt.E(f.Detail), fo, new Rectangle(s.Ar ? 40 : 18, 38, Width - 80, 20), Theme.Muted, (s.Ar ? TextFormatFlags.Right : TextFormatFlags.Left) | TextFormatFlags.EndEllipsis);
+            using (var fo = Theme.F(9f)) TextRenderer.DrawText(g, open ? "▲" : "▼", fo, new Rectangle(s.Ar ? 14 : Width - 32, 38, 20, 20), Theme.Muted, TextFormatFlags.HorizontalCenter);
+            if (!open) return;
+            int y = Collapsed + 6, tw = Width - 48;
+            foreach (var b in Blocks())
+            {
+                using (var fo = Theme.F(8f, FontStyle.Bold)) TextRenderer.DrawText(g, b.Item1.ToUpper(), fo, new Rectangle(24, y, tw, 18), b.Item4 ? Theme.Red : Theme.Muted, tf);
+                y += 22;
+                Size sz; using (var fo = Theme.F(8.5f)) sz = TextRenderer.MeasureText(g, b.Item2, fo, new Size(tw, 2000), TextFormatFlags.WordBreak);
+                if (b.Item4) using (var p = Theme.Round(new RectangleF(18, y - 4, Width - 36, sz.Height + 8), 8)) using (var br = new SolidBrush(Color.FromArgb(30, Theme.Red))) g.FillPath(br, p);
+                using (var fo = Theme.F(8.5f)) TextRenderer.DrawText(g, b.Item2, fo, new Rectangle(24, y, tw, sz.Height), b.Item3, TextFormatFlags.Left | TextFormatFlags.WordBreak);
+                y += sz.Height + 12;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- themed scrollbar
+    class DarkScroll : Control
+    {
+        readonly ScrollableControl t; bool drag, hover; int grabOffset, lastPos = -1;
+        readonly Timer sync = new Timer { Interval = 50 };
+
+        public DarkScroll(ScrollableControl target)
+        {
+            t = target; Width = 12; BackColor = Theme.Bg; Cursor = Cursors.Default;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            t.Scroll += delegate { Invalidate(); };
+            t.Layout += delegate { Invalidate(); };
+            // wheel scrolling does not always raise Scroll, so follow the position cheaply
+            sync.Tick += delegate { if (Pos != lastPos) { lastPos = Pos; Invalidate(); } };
+            sync.Start();
+            Disposed += delegate { sync.Dispose(); };
+        }
+
+        int Total { get { return Math.Max(t.DisplayRectangle.Height, 1); } }
+        int View { get { return Parent != null ? Parent.ClientSize.Height : t.ClientSize.Height; } }
+        int Pos { get { return -t.AutoScrollPosition.Y; } }
+        int Max { get { return Math.Max(0, Total - View); } }
+
+        Rectangle Thumb()
+        {
+            if (Max <= 0) return Rectangle.Empty;
+            int track = Height - 8;
+            int h = Math.Max(40, (int)((long)track * View / Total));
+            int y = 4 + (int)((long)(track - h) * Pos / Max);
+            int bw = hover || drag ? 8 : 5;
+            return new Rectangle((Width - bw) / 2, y, bw, h);
+        }
+
+        void ScrollTo(int p) { p = Math.Max(0, Math.Min(Max, p)); t.AutoScrollPosition = new Point(0, p); lastPos = Pos; Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics; g.Clear(Theme.Bg);
+            var th = Thumb(); if (th.IsEmpty) return;
+            Theme.Hq(g);
+            if (hover || drag) using (var p = Theme.Round(new RectangleF((Width - 8) / 2f, 4, 8, Height - 8), 4)) using (var b = new SolidBrush(Theme.Surface)) g.FillPath(b, p);
+            var col = drag ? Theme.Red : hover ? Theme.RedHover : Theme.Border;
+            using (var p = Theme.Round(new RectangleF(th.X, th.Y, th.Width, th.Height), th.Width / 2f)) using (var b = new SolidBrush(col)) g.FillPath(b, p);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            var th = Thumb(); if (th.IsEmpty) return;
+            if (e.Y >= th.Top && e.Y <= th.Bottom) { drag = true; grabOffset = e.Y - th.Top; Capture = true; }
+            else ScrollTo(Pos + (e.Y < th.Top ? -View : View));   // click on the track = one page
+            Invalidate();
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (!drag) return;
+            var th = Thumb(); int track = Height - 8 - th.Height; if (track <= 0) return;
+            ScrollTo((int)((long)(e.Y - 4 - grabOffset) * Max / track));
+        }
+        protected override void OnMouseUp(MouseEventArgs e) { drag = false; Capture = false; Invalidate(); }
+        protected override void OnMouseWheel(MouseEventArgs e) { ScrollTo(Pos - e.Delta); }
+
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern int SetWindowTheme(IntPtr hwnd, string app, string idList);
+        public static void DarkNative(Control c) { try { SetWindowTheme(c.Handle, "DarkMode_Explorer", null); } catch { } }
+    }
+}

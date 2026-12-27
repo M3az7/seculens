@@ -1,0 +1,37 @@
+# SecuLens
+
+Read-only security health check for Windows 10 and 11, with an English and Arabic interface.
+
+## What it does
+
+- Checks updates, antivirus, firewall, encryption, accounts, network, hardening, browsers, logging and signs of compromise.
+- Explains each issue: the evidence found, the likely root cause, the fix steps and a command to verify the fix.
+- Maps the results to NCA ECC (indicative) and CIS Controls v8.
+- Compares each scan with the earlier reports of the same computer.
+- Saves an HTML and a JSON report in `Documents\SecuLens Reports`.
+
+It changes no settings and installs nothing. Reports stay on the computer.
+
+## Build
+
+You need Windows with .NET Framework 4.x. No other tools are required.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+This creates `SecuLens.exe` in the project folder.
+
+## Run as administrator
+
+1. Open `SecuLens.exe`.
+2. Tick the consent box and press **Start scan**.
+3. Approve the Windows administrator prompt. Full results need administrator rights.
+
+To run the script without the app, open PowerShell as administrator:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\SecuLens-Agent.ps1 -OutputDir C:\Temp
+```
+
+Only scan devices that you own or are authorized to check.

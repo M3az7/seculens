@@ -1,0 +1,10 @@
+# Build output
+*.exe
+*.pdb
+
+# Scan reports (contain details about the scanned computer)
+SecuLens Reports/
+SecuLens-Report-*
+*.json
+*.html
+*.log

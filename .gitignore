@@ -7,4 +7,5 @@ SecuLens Reports/
 SecuLens-Report-*
 *.json
 *.html
+*.pdf
 *.log

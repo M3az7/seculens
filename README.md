@@ -8,6 +8,9 @@ Read-only security health check for Windows 10 and 11, with an English and Arabi
 - Explains each issue: the evidence found, the likely root cause, the fix steps and a command to verify the fix.
 - Maps the results to NCA ECC (indicative) and CIS Controls v8.
 - Compares each scan with the earlier reports of the same computer.
+- Shows results in English or Arabic, in a dark or light theme.
+- Opens previous reports, and searches and filters issues and installed software.
+- Exports the report to PDF (uses the installed Microsoft Edge or Google Chrome, offline).
 - Saves an HTML and a JSON report in `Documents\SecuLens Reports`.
 
 It changes no settings and installs nothing. Reports stay on the computer.

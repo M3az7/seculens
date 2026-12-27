@@ -7,6 +7,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -26,17 +27,24 @@ namespace SecuLens
     // ------------------------------------------------------------------ design tokens
     static class Theme
     {
-        public static readonly Color Bg        = Color.FromArgb(18, 18, 20);
-        public static readonly Color Surface   = Color.FromArgb(28, 28, 31);
-        public static readonly Color Surface2  = Color.FromArgb(38, 38, 42);
-        public static readonly Color Border    = Color.FromArgb(52, 52, 58);
-        public static readonly Color Text      = Color.FromArgb(245, 245, 247);
-        public static readonly Color Muted     = Color.FromArgb(152, 152, 160);
-        public static readonly Color Red       = Color.FromArgb(200, 16, 46);
-        public static readonly Color RedHover  = Color.FromArgb(222, 30, 62);
-        public static readonly Color RedSoft   = Color.FromArgb(60, 200, 16, 46);
-        public static readonly Color Green     = Color.FromArgb(52, 178, 104);
-        public static readonly Color Amber     = Color.FromArgb(232, 168, 20);
+        public static bool Dark = true;
+        static Color C(int dark, int light) { return Color.FromArgb(unchecked((int)0xFF000000) | (Dark ? dark : light)); }
+        public static Color Bg        { get { return C(0x121214, 0xF4F6F7); } }
+        public static Color Nav       { get { return C(0x161618, 0xE9EDEF); } }
+        public static Color Surface   { get { return C(0x1C1C1F, 0xFFFFFF); } }
+        public static Color Surface2  { get { return C(0x26262A, 0xE6EAEC); } }
+        public static Color Border    { get { return C(0x34343A, 0xCDD4D8); } }
+        public static Color Text      { get { return C(0xF5F5F7, 0x1A1D1F); } }
+        public static Color Soft      { get { return C(0xC8C8CD, 0x3A4145); } }
+        public static Color Muted     { get { return C(0x9898A0, 0x5D666B); } }
+        // product colour; red, amber and green are used only for scan results
+        public static Color Accent    { get { return C(0x2DD4BF, 0x0F766E); } }
+        public static Color Fill      { get { return C(0x0F766E, 0x0F766E); } }
+        public static Color FillHover { get { return C(0x12897F, 0x0C5F59); } }
+        public static Color AccentSoft { get { return Color.FromArgb(Dark ? 45 : 30, Accent); } }
+        public static Color Red       { get { return C(0xE5344F, 0xC8102E); } }
+        public static Color Green     { get { return C(0x34B268, 0x1F8A4C); } }
+        public static Color Amber     { get { return C(0xE8A814, 0xB07400); } }
 
         static string family;
         public static Font F(float size, FontStyle st = FontStyle.Regular)
@@ -70,9 +78,9 @@ namespace SecuLens
         {
             Func<float, float, PointF> P = (a, b) => new PointF(x + a * s / 100f, y + b * s / 100f);
             using (var bg = new SolidBrush(Color.FromArgb(12, 12, 14))) using (var path = Round(new RectangleF(x, y, s, s), s * 0.22f)) g.FillPath(bg, path);
-            using (var pen = new Pen(Border, 1.2f)) using (var path = Round(new RectangleF(x, y, s, s), s * 0.22f)) g.DrawPath(pen, path);
+            using (var pen = new Pen(Color.FromArgb(52, 52, 58), 1.2f)) using (var path = Round(new RectangleF(x, y, s, s), s * 0.22f)) g.DrawPath(pen, path);
             using (var w = new Pen(Color.White, s * 0.08f)) g.DrawEllipse(w, x + 0.23f * s, y + 0.23f * s, 0.44f * s, 0.44f * s);
-            using (var h = new Pen(Red, s * 0.10f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(h, P(62, 62), P(80, 80));
+            using (var h = new Pen(Color.FromArgb(45, 212, 191), s * 0.10f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(h, P(62, 62), P(80, 80));
         }
     }
 
@@ -81,6 +89,17 @@ namespace SecuLens
     {
         public bool Ar;
         public string T(string en, string ar) { return Ar ? ar : en; }
+        /// <summary>Arabic line with right-to-left order for controls that draw left to right.</summary>
+        public string Line(string x) { return Ar ? "\u202B" + x + "\u202C" : x; }
+        /// <summary>Keeps a date or number in order inside Arabic text.</summary>
+        public string Num(string x) { return Ar ? "\u202A" + x + "\u202C" : x; }
+        /// <summary>Display text of a value stored in the report.</summary>
+        public string D(string en) { return Ar ? Arabic.Show(en) : en ?? ""; }
+        public string Status(string x) { return x == "Fail" ? T("Fail", "فشل") : x == "Warning" ? T("Warning", "تحذير") : x == "Pass" ? T("Pass", "سليم") : x == "Info" ? T("Info", "معلومة") : x == "Error" ? T("Error", "خطأ") : x; }
+        static readonly Dictionary<string, string> cats = new Dictionary<string, string> { { "Updates", "التحديثات" }, { "Antivirus", "مكافحة الفيروسات" }, { "Firewall", "الجدار الناري" }, { "Encryption", "التشفير" },
+            { "Accounts", "الحسابات" }, { "Network", "الشبكة" }, { "Hardening", "التقوية" }, { "Software", "البرامج" }, { "Browsers", "المتصفحات" }, { "Office", "أوفيس" },
+            { "Logging", "السجلات" }, { "Identity", "الهوية" }, { "EDR", "EDR" }, { "Compromise", "مؤشرات الاختراق" }, { "Ransomware", "الحماية من الفدية" }, { "Data", "البيانات" } };
+        public string Cat(string c) { string v; return Ar && cats.TryGetValue(c, out v) ? v : c; }
     }
 
     // ------------------------------------------------------------------ custom controls
@@ -105,8 +124,8 @@ namespace SecuLens
             Color fill, fore = Theme.Text, border = Color.Empty;
             if (Primary)
             {
-                fill = !Enabled ? Theme.Surface2 : (down ? Color.FromArgb(170, 12, 38) : hover ? Theme.RedHover : Theme.Red);
-                if (!Enabled) fore = Theme.Muted;
+                fill = !Enabled ? Theme.Surface2 : (down ? Color.FromArgb(10, 84, 78) : hover ? Theme.FillHover : Theme.Fill);
+                fore = Enabled ? Color.White : Theme.Muted;
             }
             else { fill = hover && Enabled ? Theme.Surface2 : Theme.Surface; border = Theme.Border; if (!Enabled) fore = Theme.Muted; }
             using (var p = Theme.Round(r, 10)) using (var b = new SolidBrush(fill)) g.FillPath(b, p);
@@ -134,8 +153,8 @@ namespace SecuLens
             var r = new RectangleF(bx, by, box, box);
             using (var p = Theme.Round(r, 6))
             {
-                using (var b = new SolidBrush(isChecked ? Theme.Red : Theme.Surface2)) g.FillPath(b, p);
-                using (var pen = new Pen(isChecked ? Theme.Red : Theme.Border, 1.2f)) g.DrawPath(pen, p);
+                using (var b = new SolidBrush(isChecked ? Theme.Fill : Theme.Surface2)) g.FillPath(b, p);
+                using (var pen = new Pen(isChecked ? Theme.Fill : Theme.Border, 1.2f)) g.DrawPath(pen, p);
             }
             if (isChecked)
                 using (var pen = new Pen(Color.White, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
@@ -166,14 +185,14 @@ namespace SecuLens
             using (var p = Theme.Round(r, 10))
             {
                 using (var b = new SolidBrush(Theme.Surface2)) g.FillPath(b, p);
-                using (var pen = new Pen(focused ? Theme.Red : Theme.Border, focused ? 1.5f : 1f)) g.DrawPath(pen, p);
+                using (var pen = new Pen(focused ? Theme.Accent : Theme.Border, focused ? 1.5f : 1f)) g.DrawPath(pen, p);
             }
         }
     }
 
     class Ring : Control
     {
-        public float Value; public string Center = "", Sub = ""; public Color Accent = Theme.Red; public bool Spin;
+        public float Value; public string Center = "", Sub = ""; public Color Accent = Theme.Accent; public bool Spin;
         float spinAngle; readonly Timer t = new Timer { Interval = 16 };
         public Ring()
         {
@@ -192,7 +211,7 @@ namespace SecuLens
             {
                 float sweep = Math.Max(0.5f, 360f * Math.Min(1f, Value));
                 g.DrawArc(pen, r, -90, sweep);
-                if (Spin) using (var glow = new Pen(Color.FromArgb(90, Color.White), 3) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                if (Spin) using (var glow = new Pen(Color.FromArgb(90, Theme.Text), 3) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     g.DrawArc(glow, RectangleF.Inflate(r, -th - 6, -th - 6), spinAngle, 60);
             }
             using (var f = Theme.F(30f, FontStyle.Bold))
@@ -232,15 +251,15 @@ namespace SecuLens
         readonly Str s = new Str();
         readonly string outputDir;
         Panel header, body;
-        Label langBtn, closeBtn, minBtn;
+        Label langBtn, themeBtn, closeBtn, minBtn;
 
         // state
-        enum Stage { Welcome, Scanning, Result }
+        enum Stage { Welcome, Scanning, Result, History }
         Stage stage = Stage.Welcome;
         string reportLabel = "";
         bool consent, fileScan = true;
         string jsonPath;
-        Report report;
+        Report report; string dashPage = "overview"; bool exporting;
         int done, analysed; int phase; /* 0 checks, 1 analysis, 2 report */ string current = "";
         int score = -1, nFail, nWarn, nPass; string rating = "";
         string htmlPath, tempScript, logFile;
@@ -300,8 +319,8 @@ namespace SecuLens
                 using (var f = Theme.F(12f, FontStyle.Bold)) TextRenderer.DrawText(g, "SecuLens", f, new Point(62, 15), Theme.Text);
                 using (var f = Theme.F(7.5f)) TextRenderer.DrawText(g, "ENDPOINT SECURITY", f, new Point(64, 36), Theme.Muted);
                 using (var pen = new Pen(Theme.Border)) g.DrawLine(pen, 0, 63, header.Width, 63);
-                // thin red accent at the top
-                using (var b = new LinearGradientBrush(new Rectangle(0, 0, header.Width, 3), Theme.Red, Color.FromArgb(0, Theme.Red), 0f)) g.FillRectangle(b, 0, 0, header.Width, 3);
+                // thin accent line at the top
+                using (var b = new LinearGradientBrush(new Rectangle(0, 0, header.Width, 3), Theme.Accent, Color.FromArgb(0, Theme.Accent), 0f)) g.FillRectangle(b, 0, 0, header.Width, 3);
             };
             MouseEventHandler drag = (o, e) => { if (e.Button == MouseButtons.Left) { ReleaseCapture(); SendMessage(Handle, 0xA1, 0x2, 0); } };
             header.MouseDown += drag;
@@ -313,17 +332,27 @@ namespace SecuLens
             langBtn = HeaderIcon("ع", W - 136); langBtn.Width = 40; langBtn.Font = Theme.F(10f, FontStyle.Bold);
             langBtn.Click += delegate { s.Ar = !s.Ar; Render(); };
             langBtn.MouseEnter += delegate { langBtn.BackColor = Theme.Surface2; }; langBtn.MouseLeave += delegate { langBtn.BackColor = Theme.Bg; };
+            themeBtn = HeaderIcon("", W - 180); themeBtn.Font = new Font("Segoe UI Symbol", 11f);
+            themeBtn.Click += delegate { Theme.Dark = !Theme.Dark; ApplyTheme(); Render(); };
+            themeBtn.MouseEnter += delegate { themeBtn.BackColor = Theme.Surface2; }; themeBtn.MouseLeave += delegate { themeBtn.BackColor = Theme.Bg; };
             // keep the window buttons pinned to the right edge whatever the window size (welcome, scan, dashboard)
             header.Resize += delegate { PlaceHeaderButtons(); };
             Controls.Add(header);
             PlaceHeaderButtons();
         }
 
+        void ApplyTheme()
+        {
+            BackColor = Theme.Bg; ForeColor = Theme.Text; header.BackColor = Theme.Bg; body.BackColor = Theme.Bg;
+            foreach (Control c in header.Controls) { c.BackColor = Theme.Bg; c.ForeColor = Theme.Muted; }
+            header.Invalidate();
+        }
+
         void PlaceHeaderButtons()
         {
             int w = header.ClientSize.Width;
-            closeBtn.Left = w - 48; minBtn.Left = w - 88; langBtn.Left = w - 136;
-            closeBtn.BringToFront(); minBtn.BringToFront(); langBtn.BringToFront();
+            closeBtn.Left = w - 48; minBtn.Left = w - 88; langBtn.Left = w - 136; themeBtn.Left = w - 178;
+            closeBtn.BringToFront(); minBtn.BringToFront(); langBtn.BringToFront(); themeBtn.BringToFront();
         }
 
         Label HeaderIcon(string text, int x)
@@ -336,9 +365,9 @@ namespace SecuLens
         // ---------------- rendering per stage
         void Render()
         {
-            langBtn.Text = s.Ar ? "EN" : "ع";
+            langBtn.Text = s.Ar ? "EN" : "ع"; themeBtn.Text = Theme.Dark ? "\u2600" : "\u263E";
             body.SuspendLayout();
-            foreach (Control c in body.Controls) c.Dispose();
+            foreach (var c in body.Controls.Cast<Control>().ToArray()) c.Dispose();   // also removes them from the form
             body.Controls.Clear();
             body.RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No;
             bool dash = stage == Stage.Result && score >= 0 && LoadReport();
@@ -349,16 +378,16 @@ namespace SecuLens
                 ClientSize = new Size(Math.Min(want.Width, scr.Width - 20), Math.Min(want.Height, scr.Height - 20));
                 Location = new Point(scr.Left + (scr.Width - Width) / 2, scr.Top + (scr.Height - Height) / 2);
             }
-            if (dash) { body.RightToLeft = RightToLeft.No; body.Controls.Add(new Dashboard(report, s, DashAction)); body.ResumeLayout(); return; }
+            if (dash) { body.RightToLeft = RightToLeft.No; body.Controls.Add(new Dashboard(report, s, dashPage, DashAction, p => dashPage = p)); body.ResumeLayout(); return; }
             if (stage == Stage.Welcome) RenderWelcome();
             else if (stage == Stage.Scanning) RenderScanning();
+            else if (stage == Stage.History) RenderHistory();
             else RenderResult();
             body.ResumeLayout();
         }
 
         Label Text1(string text, int y, float size, FontStyle st, Color c, int h, ContentAlignment align = ContentAlignment.TopCenter)
         {
-            if (s.Ar && align == ContentAlignment.TopLeft) align = ContentAlignment.TopRight;
             var l = new Label { Text = text, Location = new Point(Pad, y), Size = new Size(W - Pad * 2, h), Font = Theme.F(size, st),
                 ForeColor = c, BackColor = Color.Transparent, TextAlign = align };
             body.Controls.Add(l); return l;
@@ -374,7 +403,7 @@ namespace SecuLens
                 using (var glow = new GraphicsPath())
                 {
                     glow.AddEllipse(cx - 70, -10, 140, 120);
-                    using (var pb = new PathGradientBrush(glow) { CenterColor = Color.FromArgb(70, Theme.Red), SurroundColors = new[] { Color.FromArgb(0, Theme.Red) } })
+                    using (var pb = new PathGradientBrush(glow) { CenterColor = Color.FromArgb(70, Theme.Accent), SurroundColors = new[] { Color.FromArgb(0, Theme.Accent) } })
                         g.FillPath(pb, glow);
                 }
                 Theme.DrawLogo(g, cx - 36, 12, 72);
@@ -402,8 +431,8 @@ namespace SecuLens
                 {
                     int y = 16 + i * 38;
                     float ix = s.Ar ? card.Width - 40 : 18;
-                    using (var b = new SolidBrush(Theme.RedSoft)) g.FillEllipse(b, ix, y + 2, 22, 22);
-                    using (var pen = new Pen(Theme.Red, 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    using (var b = new SolidBrush(Theme.AccentSoft)) g.FillEllipse(b, ix, y + 2, 22, 22);
+                    using (var pen = new Pen(Theme.Accent, 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                         g.DrawLines(pen, new[] { new PointF(ix + 6.5f, y + 13), new PointF(ix + 9.5f, y + 16), new PointF(ix + 15.5f, y + 9) });
                     var tf = TextFormatFlags.Left; var tx = 52;
                     if (s.Ar) { tf = TextFormatFlags.Right | TextFormatFlags.RightToLeft; tx = 16; }
@@ -434,6 +463,76 @@ namespace SecuLens
             start.Click += delegate { if (consent) StartScan(); };
             body.Controls.Add(start);
 
+            var prev = new FlatButton { Primary = false, Text = s.T("Previous reports", "التقارير السابقة"), Location = new Point(Pad, start.Bottom + 10), Size = new Size(W - Pad * 2, 42), Enabled = ReportFiles().Any() };
+            prev.Click += delegate { stage = Stage.History; Render(); };
+            body.Controls.Add(prev);
+        }
+
+        // ---------------- previous reports
+        IEnumerable<string> ReportFiles()
+        {
+            try { return Directory.Exists(outputDir) ? Directory.GetFiles(outputDir, "SecuLens-Report-*.json").OrderByDescending(f => Regex.Match(f, "\\d{8}-\\d{4}(?=\\.json$)").Value) : Enumerable.Empty<string>(); }
+            catch { return Enumerable.Empty<string>(); }
+        }
+
+        void RenderHistory()
+        {
+            Text1(s.T("Previous reports", "التقارير السابقة"), 24, 18f, FontStyle.Bold, Theme.Text, 36);
+            Text1(s.T("Open a saved report without a new scan.", "افتح تقريرًا محفوظًا دون فحص جديد."), 62, 9.5f, FontStyle.Regular, Theme.Muted, 24);
+            var clip = new Panel { Location = new Point(Pad, 100), Size = new Size(W - Pad * 2, 480), BackColor = Theme.Bg, RightToLeft = RightToLeft.No };
+            var list = new Panel { AutoScroll = true, BackColor = Theme.Bg, Location = Point.Empty, Size = new Size(clip.Width - 14 + SystemInformation.VerticalScrollBarWidth, clip.Height) };
+            var view = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg }; view.Controls.Add(list);
+            clip.Controls.Add(view); clip.Controls.Add(new DarkScroll(list) { Dock = DockStyle.Right });
+            int y = 0, rowW = clip.Width - 16;
+            foreach (var path in ReportFiles().Take(100))
+            {
+                string sum, pc, at, rt; int sc;
+                try
+                {
+                    string t = File.ReadAllText(path);
+                    at = Regex.Match(t, "\"generatedAt\":\\s*\"([^\"]+)").Groups[1].Value; pc = Regex.Match(t, "\"computerName\":\\s*\"([^\"]*)").Groups[1].Value;
+                    sum = Regex.Match(t, "\"summary\":\\s*\\{[^}]*\\}").Value;
+                    if (at.Length < 16 || !int.TryParse(Regex.Match(sum, "\"score\":\\s*(\\d+)").Groups[1].Value, out sc)) continue;   // not a complete report
+                    rt = Regex.Match(sum, "\"rating\":\\s*\"([^\"]*)").Groups[1].Value;
+                }
+                catch { continue; }
+                string file = path, when = at.Substring(0, 16).Replace("T", "  "); int score1 = sc;
+                var col = rt == "Good" ? Theme.Green : rt == "Fair" ? Theme.Amber : Theme.Red;
+                var row = new Panel { Location = new Point(0, y), Size = new Size(rowW, 58), BackColor = Theme.Bg, Cursor = Cursors.Hand };
+                bool hot = false;
+                row.MouseEnter += delegate { hot = true; row.Invalidate(); }; row.MouseLeave += delegate { hot = false; row.Invalidate(); };
+                row.Paint += (o, e) =>
+                {
+                    var g = e.Graphics; Theme.Hq(g);
+                    using (var p = Theme.Round(new RectangleF(0.5f, 0.5f, row.Width - 1, row.Height - 1), 12))
+                    {
+                        using (var b = new SolidBrush(hot ? Theme.Surface2 : Theme.Surface)) g.FillPath(b, p);
+                        using (var pen = new Pen(hot ? Theme.Accent : Theme.Border)) g.DrawPath(pen, p);
+                    }
+                    var tf = (s.Ar ? TextFormatFlags.Right : TextFormatFlags.Left) | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+                    int tx = s.Ar ? 90 : 16;
+                    using (var f = Theme.F(10f, FontStyle.Bold)) TextRenderer.DrawText(g, when, f, new Rectangle(tx, 9, row.Width - 106, 20), Theme.Text, tf);
+                    using (var f = Theme.F(8.5f)) TextRenderer.DrawText(g, pc, f, new Rectangle(tx, 31, row.Width - 106, 18), Theme.Muted, tf);
+                    using (var f = Theme.F(16f, FontStyle.Bold)) TextRenderer.DrawText(g, score1.ToString(), f, new Rectangle(s.Ar ? 12 : row.Width - 76, 0, 64, row.Height), col, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                };
+                row.Click += delegate { OpenReport(file); };
+                list.Controls.Add(row); y += 66;
+            }
+            if (y == 0) Text1(s.T("No saved reports were found.", "لا توجد تقارير محفوظة."), 240, 10f, FontStyle.Regular, Theme.Muted, 24);
+            else body.Controls.Add(clip);
+            var back = new FlatButton { Primary = false, Text = s.T("Back", "رجوع"), Location = new Point(Pad, 596), Size = new Size(W - Pad * 2, 42) };
+            back.Click += delegate { stage = Stage.Welcome; Render(); };
+            body.Controls.Add(back);
+        }
+
+        void OpenReport(string path)
+        {
+            Report loaded;
+            try { loaded = Report.Load(path); }
+            catch { MessageBox.Show(s.T("This report could not be opened.", "تعذّر فتح هذا التقرير."), "SecuLens", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            report = loaded; jsonPath = path; string h = Path.ChangeExtension(path, ".html"); htmlPath = File.Exists(h) ? h : null;
+            score = report.Score; rating = report.Rating; nFail = report.Fail; nWarn = report.Warn; nPass = report.Pass;
+            dashPage = "overview"; stage = Stage.Result; Render();
         }
 
         Ring ring; Label currentLbl, countLbl;
@@ -466,7 +565,7 @@ namespace SecuLens
                     : phase == 1 ? 0.80f + Math.Min(0.14f, analysed * 0.018f)
                     : 0.97f;
             ring.Value = v; ring.Center = ((int)(v * 100)) + "%"; ring.Sub = s.T("complete", "مكتمل"); ring.Invalidate();
-            currentLbl.Text = current;
+            currentLbl.Text = s.D(current);
             countLbl.Text = phase == 0 ? s.T("Step 1 of 3 - check " + Math.Min(done, ExpectedChecks) + " of " + ExpectedChecks, "المرحلة 1 من 3 - الفحص " + Math.Min(done, ExpectedChecks) + " من " + ExpectedChecks)
                           : phase == 1 ? s.T("Step 2 of 3 - finding root causes", "المرحلة 2 من 3 - تحليل الأسباب")
                           : s.T("Step 3 of 3 - writing the report", "المرحلة 3 من 3 - إعداد التقرير");
@@ -533,16 +632,59 @@ namespace SecuLens
 
         void DashAction(string key)
         {
-            if (key == "html") { if (htmlPath != null) try { Process.Start(htmlPath); } catch { } else if (jsonPath != null) try { Process.Start(Path.ChangeExtension(jsonPath, ".html")); } catch { } }
+            if (key == "html") OpenHtml();
+            else if (key == "pdf") ExportPdf();
+            else if (key == "history") { stage = Stage.History; Render(); }
             else if (key == "folder") { try { Process.Start("explorer.exe", "\"" + outputDir + "\""); } catch { } }
             else if (key == "close") Close();
-            else if (key == "rescan") { report = null; jsonPath = null; htmlPath = null; score = -1; stage = Stage.Welcome; Render(); }
+            else if (key == "rescan") { report = null; jsonPath = null; htmlPath = null; score = -1; dashPage = "overview"; stage = Stage.Welcome; Render(); }
+        }
+
+        void OpenHtml()
+        {
+            string h = htmlPath ?? (jsonPath != null ? Path.ChangeExtension(jsonPath, ".html") : null);
+            try
+            {
+                if (jsonPath != null && report != null && (s.Ar || h == null || !File.Exists(h)))
+                {
+                    // the scan writes the English page; the Arabic one is created here when it is first needed
+                    h = Path.Combine(Path.GetDirectoryName(jsonPath), Path.GetFileNameWithoutExtension(jsonPath) + (s.Ar ? "-ar" : "") + ".html");
+                    File.WriteAllText(h, ReportExport.Html(report, s), new System.Text.UTF8Encoding(false));
+                }
+                if (h != null) Process.Start(h);
+            }
+            catch (Exception ex) { MessageBox.Show(s.T("The report could not be opened: ", "تعذّر فتح التقرير: ") + ex.Message, "SecuLens", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        }
+
+        void ExportPdf()
+        {
+            if (report == null || exporting) return;
+            string target;
+            using (var d = new SaveFileDialog { Filter = "PDF|*.pdf", DefaultExt = "pdf", InitialDirectory = Directory.Exists(outputDir) ? outputDir : "", FileName = Path.GetFileNameWithoutExtension(jsonPath ?? "SecuLens-Report") + (s.Ar ? "-ar" : "") + ".pdf" })
+            { if (d.ShowDialog(this) != DialogResult.OK) return; target = d.FileName; }
+            exporting = true; UseWaitCursor = true;
+            string html = ReportExport.Html(report, s);
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                string err = ReportExport.Pdf(html, target);
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        exporting = false; UseWaitCursor = false;
+                        if (err == null) { try { Process.Start(target); } catch { } }
+                        else MessageBox.Show(err == "browser" ? s.T("PDF export needs Microsoft Edge or Google Chrome.", "يحتاج تصدير PDF إلى Microsoft Edge أو Google Chrome.")
+                            : s.T("The PDF could not be created: ", "تعذّر إنشاء ملف PDF: ") + err, "SecuLens", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    });
+                }
+                catch (InvalidOperationException) { }   // window closed meanwhile
+            });
         }
 
         // ---------------- scan process
         void StartScan()
         {
-            stage = Stage.Scanning; done = 0; analysed = 0; phase = 0; current = s.T("Preparing...", "جارٍ التحضير..."); score = -1; htmlPath = null;
+            stage = Stage.Scanning; done = 0; analysed = 0; phase = 0; current = s.T("Preparing...", "جارٍ التحضير..."); score = -1; htmlPath = null; jsonPath = null; report = null; dashPage = "overview";
             Render();
             try
             {
@@ -583,7 +725,7 @@ namespace SecuLens
         {
             string t = line.Trim(); Match m;
             if (t.StartsWith("[..]")) { done++; current = t.Substring(4).Trim(); UpdateScanUi(); }
-            else if (t.StartsWith("[>>]")) { phase = 1; analysed++; current = s.T("Analysing: ", "تحليل: ") + t.Substring(4).Replace("Investigating:", "").Replace("|", " / ").Trim(); UpdateScanUi(); }
+            else if (t.StartsWith("[>>]")) { phase = 1; analysed++; current = s.T("Analysing: ", "تحليل: ") + s.D(t.Substring(4).Replace("Investigating:", "").Replace("|", " / ").Trim()); UpdateScanUi(); }
             else if (t.StartsWith("[##]")) { phase = 2; current = s.T("Preparing your report...", "جارٍ إعداد التقرير..."); UpdateScanUi(); }
             else if ((m = Regex.Match(t, @"Score:\s*(\d+)/100\s*\(([^)]+)\)\s*-\s*(\d+) fail,\s*(\d+) warning,\s*(\d+) pass")).Success)
             {

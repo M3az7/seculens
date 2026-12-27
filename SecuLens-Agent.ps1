@@ -2275,8 +2275,8 @@ if ($script:Comparison) {
     if ($h.Count -ge 2) {
         $svgW = 520; $svgH = 90; $step = $svgW / ($h.Count - 1)
         $pts = for ($i = 0; $i -lt $h.Count; $i++) { '{0:0},{1:0}' -f ($i * $step), ($svgH - 6 - ($svgH - 12) * [int]$h[$i].score / 100) }
-        $dots = for ($i = 0; $i -lt $h.Count; $i++) { $y = $svgH - 6 - ($svgH - 12) * [int]$h[$i].score / 100; "<circle cx='$('{0:0}' -f ($i * $step))' cy='$('{0:0}' -f $y)' r='4' fill='#C8102E'><title>$(([datetime]$h[$i].generated).ToString('yyyy-MM-dd')): $($h[$i].score)</title></circle>" }
-        $svg = "<svg viewBox='-8 0 536 $svgH' style='width:100%;height:$($svgH)px'><polyline points='$($pts -join ' ')' fill='none' stroke='#C8102E' stroke-width='2.5'/>$($dots -join '')</svg>"
+        $dots = for ($i = 0; $i -lt $h.Count; $i++) { $y = $svgH - 6 - ($svgH - 12) * [int]$h[$i].score / 100; "<circle cx='$('{0:0}' -f ($i * $step))' cy='$('{0:0}' -f $y)' r='4' fill='#2DD4BF'><title>$(([datetime]$h[$i].generated).ToString('yyyy-MM-dd')): $($h[$i].score)</title></circle>" }
+        $svg = "<svg viewBox='-8 0 536 $svgH' style='width:100%;height:$($svgH)px'><polyline points='$($pts -join ' ')' fill='none' stroke='#2DD4BF' stroke-width='2.5'/>$($dots -join '')</svg>"
     }
     function Get-CmpList($items, $col, $title, $fmt) {
         if (-not @($items).Count) { return '' }
@@ -2304,16 +2304,16 @@ $html = @"
 <!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <title>SecuLens Report - $(HtmlEnc $env:COMPUTERNAME)</title>
 <style>
- :root{--red:#C8102E;--black:#1A1A1A;--g1:#2B2B2B;--g2:#6B6B6B;--g3:#E5E5E5}
+ :root{--accent:#0F766E;--black:#1A1A1A;--g1:#2B2B2B;--g2:#6B6B6B;--g3:#E5E5E5}
  *{box-sizing:border-box}
  html{scrollbar-color:#3A3A40 #111;scrollbar-width:thin}
  ::-webkit-scrollbar{width:10px;height:10px} ::-webkit-scrollbar-track{background:#111}
- ::-webkit-scrollbar-thumb{background:#3A3A40;border-radius:8px;border:2px solid #111} ::-webkit-scrollbar-thumb:hover{background:var(--red)}
+ ::-webkit-scrollbar-thumb{background:#3A3A40;border-radius:8px;border:2px solid #111} ::-webkit-scrollbar-thumb:hover{background:var(--accent)}
  ::-webkit-scrollbar-corner{background:#111}
  body{margin:0;font-family:Inter,Segoe UI,Arial,sans-serif;background:#111;color:var(--g3)}
- header{background:var(--black);border-bottom:3px solid var(--red);padding:28px 48px;display:flex;justify-content:space-between;align-items:center;position:relative;overflow:hidden}
- header:after{content:'';position:absolute;right:-60px;top:0;width:260px;height:100%;background:var(--red);transform:skewX(-25deg);opacity:.85}
- .logo{font-size:34px;font-weight:800;color:#fff;letter-spacing:2px}.logo span{color:var(--red)}
+ header{background:var(--black);border-bottom:3px solid var(--accent);padding:28px 48px;display:flex;justify-content:space-between;align-items:center;position:relative;overflow:hidden}
+ header:after{content:'';position:absolute;right:-60px;top:0;width:260px;height:100%;background:var(--accent);transform:skewX(-25deg);opacity:.85}
+ .logo{font-size:34px;font-weight:800;color:#fff;letter-spacing:2px}.logo span{color:var(--accent)}
  .tag{font-size:12px;color:var(--g2);letter-spacing:3px;text-transform:uppercase}
  main{padding:32px 48px;max-width:1200px;margin:auto}
  .grid{display:grid;grid-template-columns:260px 1fr;gap:24px}
@@ -2321,7 +2321,7 @@ $html = @"
  .score{font-size:64px;font-weight:800;color:$gaugeColor;text-align:center}.rating{text-align:center;color:#fff;font-weight:600}
  .counts{display:flex;justify-content:space-around;margin-top:16px;font-size:13px}
  .sys{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;font-size:14px}
- h2{color:#fff;border-left:4px solid var(--red);padding-left:12px;margin:32px 0 14px}
+ h2{color:#fff;border-left:4px solid var(--accent);padding-left:12px;margin:32px 0 14px}
  table{width:100%;border-collapse:collapse;font-size:14px;background:var(--g1);border-radius:14px;overflow:hidden}
  th{background:var(--black);color:#fff;text-align:left;padding:12px} td{padding:12px;border-top:1px solid #333;vertical-align:top}
  .pill{color:#fff;padding:3px 10px;border-radius:20px;font-size:12px;font-weight:600}
@@ -2337,7 +2337,7 @@ $html = @"
  footer{text-align:center;color:var(--g2);padding:30px;font-size:13px;border-top:1px solid #333;margin-top:40px}
  @media print{body{background:#fff;color:#000}.card,table{background:#fff;border-color:#ccc}td{border-color:#ddd}}
 </style></head><body>
-<header><div style="display:flex;gap:18px;align-items:center"><svg width="64" height="64" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="3" y="3" width="94" height="94" rx="18" fill="#1A1A1A" stroke="#3a3a3a" stroke-width="3"/><circle cx="45" cy="45" r="22" fill="none" stroke="#FFFFFF" stroke-width="8"/><path d="M62 62 L80 80" stroke="#C8102E" stroke-width="10" stroke-linecap="round"/></svg><div><div class="logo">SecuLens</div><div class="tag">Endpoint security check</div></div></div></div>
+<header><div style="display:flex;gap:18px;align-items:center"><svg width="64" height="64" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="3" y="3" width="94" height="94" rx="18" fill="#1A1A1A" stroke="#3a3a3a" stroke-width="3"/><circle cx="45" cy="45" r="22" fill="none" stroke="#FFFFFF" stroke-width="8"/><path d="M62 62 L80 80" stroke="#2DD4BF" stroke-width="10" stroke-linecap="round"/></svg><div><div class="logo">SecuLens</div><div class="tag">Endpoint security check</div></div></div></div>
 <div style="z-index:1;color:#fff;text-align:right"><b>SecuLens - Endpoint Security Report</b><br><span class="muted">$(Get-Date -Format 'yyyy-MM-dd HH:mm')</span></div></header>
 <main>
 <div class="grid">

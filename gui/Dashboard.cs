@@ -16,6 +16,8 @@ namespace SecuLens
         public string Category, Check, Status, Severity, Detail, RootCause, Why, Verify, Reference;
         public List<string> Evidence = new List<string>(), Steps = new List<string>();
         public double Weight = 2;
+        /// <summary>False when Verify describes a menu or an action instead of a command that can be run.</summary>
+        public bool VerifyIsCommand { get { return Verify.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(Verify, "^(Run this check|Restore a test|Event ID|File >|Settings >|msinfo32 >)"); } }
     }
 
     class Report
@@ -132,14 +134,14 @@ namespace SecuLens
     // ---------------------------------------------------------------- dashboard
     class Dashboard : Panel
     {
-        readonly Report r; readonly Str s; readonly Action<string> act;
+        readonly Report r; readonly Str s; readonly Action<string> act, onPage;
         Panel nav, content, clip; DarkScroll bar; string page = "overview";
         readonly Dictionary<string, Label> navItems = new Dictionary<string, Label>();
         const int NavW = 210;
 
-        public Dashboard(Report report, Str str, Action<string> action)
+        public Dashboard(Report report, Str str, string startPage, Action<string> action, Action<string> pageChanged)
         {
-            r = report; s = str; act = action;
+            r = report; s = str; act = action; onPage = pageChanged;
             BackColor = Theme.Bg; Dock = DockStyle.Fill;
             // The native Windows scrollbar is pushed outside a clipping panel and replaced by DarkScroll (themed).
             content = new Panel { AutoScroll = true, BackColor = Theme.Bg, Padding = new Padding(24, 18, 24, 24), Location = Point.Empty };
@@ -149,10 +151,10 @@ namespace SecuLens
             bar = new DarkScroll(content) { Dock = DockStyle.Right };
             var host = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
             host.Controls.Add(clip); host.Controls.Add(bar);
-            nav = new Panel { Dock = DockStyle.Right, Width = NavW, BackColor = Color.FromArgb(22, 22, 24) };
+            nav = new Panel { Dock = DockStyle.Right, Width = NavW, BackColor = Theme.Nav };
             if (!s.Ar) nav.Dock = DockStyle.Left;
             Controls.Add(host); Controls.Add(nav);
-            BuildNav(); Show(Environment.GetEnvironmentVariable("SECULENS_PREVIEW_PAGE") ?? "overview");
+            BuildNav(); Show(Environment.GetEnvironmentVariable("SECULENS_PREVIEW_PAGE") ?? startPage);
         }
 
         // ---- navigation
@@ -173,6 +175,8 @@ namespace SecuLens
             foreach (var it in items) AddNavItem(it.Item1, it.Item2, it.Item3, ref y);
             y += 14; AddNavHeader(s.T("ACTIONS", "إجراءات"), ref y);
             AddNavAction(s.T("Full report (HTML)", "التقرير الكامل (HTML)"), "html", ref y);
+            AddNavAction(s.T("Export PDF", "تصدير PDF"), "pdf", ref y);
+            AddNavAction(s.T("Previous reports", "التقارير السابقة"), "history", ref y);
             AddNavAction(s.T("Open folder", "فتح المجلد"), "folder", ref y);
             AddNavAction(s.T("New scan", "فحص جديد"), "rescan", ref y);
             AddNavAction(s.T("Close", "إغلاق"), "close", ref y);
@@ -195,15 +199,15 @@ namespace SecuLens
             {
                 var g = e.Graphics; Theme.Hq(g); bool on = page == key;
                 if (on) using (var p = Theme.Round(new RectangleF(0, 0, l.Width - 1, l.Height - 1), 9)) using (var b = new SolidBrush(Theme.Surface2)) g.FillPath(b, p);
-                if (on) using (var b = new SolidBrush(Theme.Red)) g.FillRectangle(b, s.Ar ? l.Width - 3 : 0, 8, 3, l.Height - 16);
+                if (on) using (var b = new SolidBrush(Theme.Accent)) g.FillRectangle(b, s.Ar ? l.Width - 3 : 0, 8, 3, l.Height - 16);
                 var tf = TextFormatFlags.VerticalCenter | (s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left);
-                using (var f = Theme.F(9.5f, on ? FontStyle.Bold : FontStyle.Regular)) TextRenderer.DrawText(g, text, f, new Rectangle(14, 0, l.Width - 28, l.Height), on ? Theme.Text : Color.FromArgb(200, 200, 205), tf | TextFormatFlags.NoPrefix);
+                using (var f = Theme.F(9.5f, on ? FontStyle.Bold : FontStyle.Regular)) TextRenderer.DrawText(g, text, f, new Rectangle(14, 0, l.Width - 28, l.Height), on ? Theme.Text : Theme.Soft, tf | TextFormatFlags.NoPrefix);
                 if (badge.Length > 0)
                 {
                     var bc = key == "compromise" ? Theme.Red : Theme.Surface2;
                     var bx = s.Ar ? 10 : l.Width - 42;
                     using (var p = Theme.Round(new RectangleF(bx, 9, 32, 18), 9)) using (var b = new SolidBrush(on && key != "compromise" ? Theme.Border : bc)) g.FillPath(b, p);
-                    using (var f = Theme.F(7.5f, FontStyle.Bold)) TextRenderer.DrawText(g, badge, f, new Rectangle(bx, 9, 32, 18), Theme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                    using (var f = Theme.F(7.5f, FontStyle.Bold)) TextRenderer.DrawText(g, badge, f, new Rectangle(bx, 9, 32, 18), key == "compromise" ? Color.White : Theme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 }
             };
             l.Click += delegate { Show(key); };
@@ -212,18 +216,18 @@ namespace SecuLens
 
         void AddNavAction(string text, string key, ref int y)
         {
-            var l = new Label { Text = text, UseMnemonic = false, Location = new Point(10, y), Size = new Size(NavW - 20, 30), Cursor = Cursors.Hand, ForeColor = Color.FromArgb(200, 200, 205),
+            var l = new Label { Text = s.Line(text), UseMnemonic = false, Location = new Point(10, y), Size = new Size(NavW - 20, 30), Cursor = Cursors.Hand, ForeColor = Theme.Soft,
                 Font = Theme.F(9f), TextAlign = s.Ar ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft, Padding = new Padding(14, 0, 14, 0) };
-            l.MouseEnter += delegate { l.ForeColor = Theme.Red; }; l.MouseLeave += delegate { l.ForeColor = Color.FromArgb(200, 200, 205); };
+            l.MouseEnter += delegate { l.ForeColor = Theme.Accent; }; l.MouseLeave += delegate { l.ForeColor = Theme.Soft; };
             l.Click += delegate { act(key); };
             nav.Controls.Add(l); y += 30;
         }
 
         void Show(string key)
         {
-            page = key; foreach (var l in navItems.Values) l.Invalidate();
+            page = key; onPage(key); foreach (var l in navItems.Values) l.Invalidate();
             content.SuspendLayout();
-            foreach (Control c in content.Controls) c.Dispose();
+            foreach (var c in content.Controls.Cast<Control>().ToArray()) c.Dispose();
             content.Controls.Clear(); content.AutoScrollPosition = new Point(0, 0);
             int w = clip.ClientSize.Width - 48; if (w < 400) w = 860;
             int y = 18;
@@ -237,7 +241,7 @@ namespace SecuLens
                 case "software": SoftwarePage(w, ref y); break;
                 default: DevicePage(w, ref y); break;
             }
-            content.Controls.Add(new Panel { Location = new Point(0, y), Size = new Size(10, 24), BackColor = Theme.Bg });
+            content.Controls.Add(new Panel { Location = new Point(0, y + content.AutoScrollPosition.Y), Size = new Size(10, 24), BackColor = Theme.Bg, Tag = "end" });
             content.ResumeLayout();
             bar.Invalidate();
         }
@@ -265,7 +269,7 @@ namespace SecuLens
         void Overview(int w, ref int y)
         {
             string when = r.Generated.Length >= 16 ? r.Generated.Substring(0, 16).Replace("T", " ") : r.Generated;
-            PageTitle(s.T("Device security dashboard", "لوحة أمان الجهاز"), r.Sys("computerName") + "  ·  " + r.Sys("osName") + " " + r.Sys("displayVersion") + "  ·  " + s.T("scanned ", "تاريخ الفحص ") + when, w, ref y);
+            PageTitle(s.T("Device security dashboard", "لوحة أمان الجهاز"), r.Sys("computerName") + "  ·  " + r.Sys("osName") + " " + r.Sys("displayVersion") + "  ·  " + s.Line(s.T("scanned ", "تاريخ الفحص ") + s.Num(when)), w, ref y);
 
             int gap = 14, cw = (w - gap * 3) / 4, ch = 170;
             int[] xs = Enumerable.Range(0, 4).Select(i => s.Ar ? (3 - i) * (cw + gap) : i * (cw + gap)).ToArray();
@@ -339,13 +343,13 @@ namespace SecuLens
             var cc = AddCard(s.T("Results by category", "النتائج حسب الفئة"), s.Ar ? rw + gap : 0, y, lw, h2);
             cc.Paint += (o, e) =>
             {
-                var g = e.Graphics; Theme.Hq(g); int yy = 50, labelW = 120, bwMax = lw - labelW - 70;
+                var g = e.Graphics; Theme.Hq(g); int yy = 50, labelW = 120, bwMax = lw - labelW - 100;
                 foreach (var c in cats)
                 {
                     int tot = c.P + c.W + c.F; if (tot == 0) continue;
                     var tf = s.Ar ? TextFormatFlags.Right : TextFormatFlags.Left;
                     int lx = s.Ar ? lw - 18 - labelW : 18, bx = s.Ar ? 52 : 18 + labelW;
-                    using (var f = Theme.F(8.5f)) TextRenderer.DrawText(g, CatName(c.Name), f, new Rectangle(lx, yy, labelW, 18), Color.FromArgb(210, 210, 215), tf | TextFormatFlags.EndEllipsis);
+                    using (var f = Theme.F(8.5f)) TextRenderer.DrawText(g, CatName(c.Name), f, new Rectangle(lx, yy, labelW, 18), Theme.Soft, tf | TextFormatFlags.EndEllipsis);
                     float x0 = bx; float unit = bwMax / (float)Math.Max(1, cats.Max(k => k.P + k.W + k.F));
                     foreach (var seg in new[] { Tuple.Create(c.F, Theme.Red), Tuple.Create(c.W, Theme.Amber), Tuple.Create(c.P, Theme.Green) })
                     {
@@ -369,8 +373,8 @@ namespace SecuLens
                     var col = StatusColor(ff.Status); int dx = s.Ar ? row.Width - 14 : 6;
                     using (var b = new SolidBrush(col)) g.FillEllipse(b, dx, 6, 8, 8);
                     var tf = s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left;
-                    using (var fo = Theme.F(9f, FontStyle.Bold)) TextRenderer.DrawText(g, Txt.E(ff.Check), fo, new Rectangle(20, 0, row.Width - 30, 18), Theme.Text, tf | TextFormatFlags.EndEllipsis);
-                    using (var fo = Theme.F(8f)) TextRenderer.DrawText(g, Txt.E(ff.RootCause.Length > 0 ? ff.RootCause : ff.Detail), fo, new Rectangle(20, 18, row.Width - 30, 18), Theme.Muted, tf | TextFormatFlags.EndEllipsis);
+                    using (var fo = Theme.F(9f, FontStyle.Bold)) TextRenderer.DrawText(g, Txt.E(s.D(ff.Check)), fo, new Rectangle(s.Ar ? 2 : 20, 0, row.Width - 30, 18), Theme.Text, tf | TextFormatFlags.EndEllipsis);
+                    using (var fo = Theme.F(8f)) TextRenderer.DrawText(g, Txt.E(s.D(ff.RootCause.Length > 0 ? ff.RootCause : ff.Detail)), fo, new Rectangle(s.Ar ? 2 : 20, 18, row.Width - 30, 18), Theme.Muted, tf | TextFormatFlags.EndEllipsis);
                 };
                 row.Click += delegate { Show("issues"); };
                 pc.Controls.Add(row); py += 44;
@@ -414,35 +418,84 @@ namespace SecuLens
 
         string CatName(string c)
         {
-            if (!s.Ar) return c;
-            var m = new Dictionary<string, string> { { "Updates", "التحديثات" }, { "Antivirus", "مكافحة الفيروسات" }, { "Firewall", "الجدار الناري" }, { "Encryption", "التشفير" },
-                { "Accounts", "الحسابات" }, { "Network", "الشبكة" }, { "Hardening", "التقوية" }, { "Software", "البرامج" }, { "Browsers", "المتصفحات" }, { "Office", "أوفيس" },
-                { "Logging", "السجلات" }, { "Identity", "الهوية" }, { "EDR", "EDR" }, { "Compromise", "مؤشرات الاختراق" }, { "Ransomware", "الحماية من الفدية" }, { "Data", "البيانات" } };
-            string v; return m.TryGetValue(c, out v) ? v : c;
+            return s.Cat(c);
         }
 
         // ---- issues page with expandable cards
         void IssueList(List<Finding> list, string title, int w, ref int y, bool onlyIssues)
         {
-            PageTitle(title, s.T(list.Count + " item(s) - click a card to see evidence, root cause and fix steps", list.Count + " عنصر - اضغط على البطاقة لعرض الأدلة والسبب وخطوات الحل"), w, ref y);
-            int startY = y;
-            var cards = new List<IssueCard>();
+            var sub = PageTitle(title, "", w, ref y);
+            var states = new List<Tuple<string, string>> { Tuple.Create("", s.T("All", "الكل")), Tuple.Create("Fail", s.T("Failed", "فاشلة")), Tuple.Create("Warning", s.T("Warnings", "تحذيرات")) };
+            if (onlyIssues) states.Add(Tuple.Create("High", s.T("Critical / high severity", "خطورة حرجة/عالية")));
+            else states.Add(Tuple.Create("Pass", s.T("Passed", "سليمة")));
+            string state = "";
+            var search = SearchBox(w, y); content.Controls.Add(search);
+            var chips = new List<Chip>(); int cx = s.Ar ? 24 + w - 320 - 10 : 24 + 320 + 10;
+            foreach (var st in states)
+            {
+                var ch = new Chip { Text = st.Item2, On = st.Item1 == "", Height = 34 }; ch.Fit();
+                ch.Location = new Point(s.Ar ? cx - ch.Width : cx, y + 4); cx += (s.Ar ? -1 : 1) * (ch.Width + 8);
+                chips.Add(ch); content.Controls.Add(ch);
+            }
+            y += 56; int startY = y;
+            var cards = new List<IssueCard>(); var hay = new List<string>();
             foreach (var f in list)
             {
                 var ic = new IssueCard(f, s, w) { Location = new Point(24, y) };
                 ic.Toggled += delegate { Relayout(cards, startY); };
                 content.Controls.Add(ic); cards.Add(ic); y += ic.Height + 10;
+                hay.Add(string.Join("\n", new[] { f.Check, f.Detail, f.RootCause, f.Category, s.D(f.Check), s.D(f.Detail), s.D(f.RootCause), s.Cat(f.Category) }));
             }
+            var none = new Label { Text = s.T("Nothing to show.", "لا يوجد شيء."), ForeColor = Theme.Muted, Font = Theme.F(10f), Location = new Point(24, startY), Size = new Size(w, 24), Visible = list.Count == 0,
+                TextAlign = s.Ar ? ContentAlignment.TopRight : ContentAlignment.TopLeft };
+            content.Controls.Add(none);
+            Action apply = delegate
+            {
+                string q = search.Box.Text.Trim(); int n = 0;
+                content.SuspendLayout();
+                for (int i = 0; i < cards.Count; i++)
+                {
+                    var f = list[i];
+                    bool ok = (state == "" || (state == "High" ? Report.SevRank(f.Severity) >= 3 : f.Status == state)) && Match(hay[i], q);
+                    cards[i].Shown = ok; cards[i].Visible = ok; if (ok) n++;
+                }
+                none.Visible = n == 0;
+                sub.Text = s.Line(s.T(n + " of " + list.Count + " item(s) - click a card to see evidence, root cause and fix steps", n + " من " + list.Count + " عنصر - اضغط على البطاقة لعرض الأدلة والسبب وخطوات الحل"));
+                Relayout(cards, startY); content.ResumeLayout(); bar.Invalidate();
+            };
+            search.Box.TextChanged += delegate { apply(); };
+            for (int i = 0; i < chips.Count; i++)
+            {
+                int k = i; chips[i].Click += delegate { state = states[k].Item1; for (int c = 0; c < chips.Count; c++) { chips[c].On = c == k; chips[c].Invalidate(); } apply(); };
+            }
+            apply();
             if (cards.Count > 0 && Environment.GetEnvironmentVariable("SECULENS_PREVIEW_PAGE") != null) { cards[0].Toggle(); y = startY; foreach (var cd in cards) y += cd.Height + 10; }
-            if (list.Count == 0)
-                content.Controls.Add(new Label { Text = s.T("Nothing to show.", "لا يوجد شيء."), ForeColor = Theme.Muted, Font = Theme.F(10f), Location = new Point(24, y), Size = new Size(w, 24) });
         }
+
+        static bool Match(string text, string query)
+        {
+            foreach (var word in query.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                if (text.IndexOf(word, StringComparison.CurrentCultureIgnoreCase) < 0) return false;
+            return true;
+        }
+
+        InputBox SearchBox(int w, int y)
+        {
+            var b = new InputBox { Location = new Point(s.Ar ? 24 + w - 320 : 24, y), Size = new Size(320, 42) };
+            b.Box.RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No;
+            string hint = s.T("Search", "بحث");
+            b.Box.HandleCreated += delegate { SendMessage(b.Box.Handle, 0x1501, (IntPtr)1, hint); };   // EM_SETCUEBANNER
+            return b;
+        }
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr wp, string lp);
 
         void Relayout(List<IssueCard> cards, int startY)
         {
             content.SuspendLayout();
             int y = startY + content.AutoScrollPosition.Y;
-            foreach (var c in cards) { c.Top = y; y += c.Height + 10; }
+            foreach (var c in cards) { if (!c.Shown) { c.Top = startY + content.AutoScrollPosition.Y; continue; } c.Top = y; y += c.Height + 10; }
+            foreach (Control c in content.Controls) if (c.Tag as string == "end") c.Top = y;
             content.ResumeLayout();
         }
 
@@ -501,7 +554,7 @@ namespace SecuLens
                 e0.Paint += (o, e) => { using (var f = Theme.F(9.5f)) TextRenderer.DrawText(e.Graphics, s.T("Run another scan later and SecuLens will show what was fixed, what is new and how the score changed.", "شغّل فحصاً آخر لاحقاً وسيعرض SecuLens ما تم إصلاحه وما ظهر جديداً وتغيّر الدرجة."), f, new Rectangle(18, 0, w - 36, 70), Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | (s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left)); };
                 y += 84; return;
             }
-            PageTitle(s.T("Changes since the last scan", "التغييرات منذ آخر فحص"), s.T("Compared with the scan of ", "مقارنة بفحص ") + c.BaseDate.ToString("yyyy-MM-dd HH:mm"), w, ref y);
+            PageTitle(s.T("Changes since the last scan", "التغييرات منذ آخر فحص"), s.Line(s.T("Compared with the scan of ", "مقارنة بفحص ") + s.Num(c.BaseDate.ToString("yyyy-MM-dd HH:mm"))), w, ref y);
             var tf = s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left;
             // score delta + trend
             var top = AddCard("", 0, y, w, 150);
@@ -511,7 +564,7 @@ namespace SecuLens
                 var g = e.Graphics; Theme.Hq(g);
                 var col = c.Delta > 0 ? Theme.Green : c.Delta < 0 ? Theme.Red : Theme.Muted;
                 int lx = s.Ar ? w - 200 : 22;
-                using (var f = Theme.F(30f, FontStyle.Bold)) TextRenderer.DrawText(g, (c.Delta > 0 ? "+" : "") + c.Delta, f, new Rectangle(lx, 26, 180, 56), col, tf | TextFormatFlags.VerticalCenter);
+                using (var f = Theme.F(30f, FontStyle.Bold)) TextRenderer.DrawText(g, s.Num((c.Delta > 0 ? "+" : "") + c.Delta), f, new Rectangle(lx, 26, 180, 56), col, tf | TextFormatFlags.VerticalCenter);
                 using (var f = Theme.F(9f)) TextRenderer.DrawText(g, s.T("score " + c.BaseScore + "  →  " + r.Score, "الدرجة " + c.BaseScore + "  ←  " + r.Score), f, new Rectangle(lx, 86, 180, 22), Theme.Muted, tf);
                 if (hist.Count < 2) return;
                 int gx = s.Ar ? 30 : 230, gw = w - 260, gy = 26, gh = 98;
@@ -523,10 +576,10 @@ namespace SecuLens
                     float px = s.Ar ? gx + gw - gw * i / (float)(hist.Count - 1) : gx + gw * i / (float)(hist.Count - 1);
                     pts[i] = new PointF(px, gy + gh - gh * hist[i].Value / 100f);
                 }
-                using (var pen = new Pen(Theme.Red, 2.5f)) g.DrawLines(pen, pts);
+                using (var pen = new Pen(Theme.Accent, 2.5f)) g.DrawLines(pen, pts);
                 for (int i = 0; i < pts.Length; i++)
                 {
-                    using (var b = new SolidBrush(Theme.Red)) g.FillEllipse(b, pts[i].X - 4, pts[i].Y - 4, 8, 8);
+                    using (var b = new SolidBrush(Theme.Accent)) g.FillEllipse(b, pts[i].X - 4, pts[i].Y - 4, 8, 8);
                     using (var f = Theme.F(7.5f)) TextRenderer.DrawText(g, hist[i].Value.ToString(), f, new Rectangle((int)pts[i].X - 20, (int)pts[i].Y - 22, 40, 16), Theme.Text, TextFormatFlags.HorizontalCenter);
                 }
             };
@@ -542,7 +595,7 @@ namespace SecuLens
                     TextAlign = s.Ar ? ContentAlignment.TopRight : ContentAlignment.TopLeft, RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No };
                 content.Controls.Add(nl); y += 18 * notes.Count + 14;
             }
-            Func<string, string> st = x => x == "Fail" ? s.T("Fail", "فشل") : x == "Warning" ? s.T("Warning", "تحذير") : x == "Pass" ? s.T("Pass", "ناجح") : x;
+            Func<string, string> st = s.Status;
             var groups = new[] {
                 Tuple.Create(s.T("Fixed", "تم إصلاحها"), c.Fixed, Theme.Green, false),
                 Tuple.Create(s.T("New problems", "مشاكل جديدة"), c.New, Theme.Red, false),
@@ -564,7 +617,7 @@ namespace SecuLens
                         using (var b = new SolidBrush(dc)) g.FillEllipse(b, s.Ar ? w - 28 : 20, yy + 8, 8, 8);
                         string tail = open ? st(it.To) + "  ·  " + (it.Days > 0 ? s.T(it.Days + " day(s)", it.Days + " يوم") : s.T("since this scan", "من هذا الفحص"))
                                            : st(it.From) + (s.Ar ? "  ←  " : "  →  ") + st(it.To);
-                        using (var f = Theme.F(9f)) TextRenderer.DrawText(g, it.Check, f, new Rectangle(36, yy, w - 72 - 220, 24), Theme.Text, tf | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                        using (var f = Theme.F(9f)) TextRenderer.DrawText(g, Txt.E(s.D(it.Check)), f, new Rectangle(36, yy, w - 72 - 220, 24), Theme.Text, tf | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
                         using (var f = Theme.F(8.5f)) TextRenderer.DrawText(g, tail, f, new Rectangle(s.Ar ? 20 : w - 20 - 220, yy, 220, 24), Theme.Muted, (s.Ar ? TextFormatFlags.Left | TextFormatFlags.RightToLeft : TextFormatFlags.Right) | TextFormatFlags.VerticalCenter);
                     }
                 };
@@ -575,13 +628,21 @@ namespace SecuLens
         // ---- software page
         void SoftwarePage(int w, ref int y)
         {
-            PageTitle(s.T("Installed software", "البرامج المثبتة"), s.T(r.Software.Count + " programs", r.Software.Count + " برنامج"), w, ref y);
-            var lv = new ListView { View = View.Details, FullRowSelect = true, Location = new Point(24, y), Size = new Size(w, 470), BackColor = Theme.Surface, ForeColor = Theme.Text,
+            var sub = PageTitle(s.T("Installed software", "البرامج المثبتة"), "", w, ref y);
+            var search = SearchBox(w, y); content.Controls.Add(search); y += 54;
+            var lv = new ListView { View = View.Details, FullRowSelect = true, Location = new Point(24, y), Size = new Size(w, 430), BackColor = Theme.Surface, ForeColor = Theme.Text,
                 BorderStyle = BorderStyle.None, Font = Theme.F(9f), HeaderStyle = ColumnHeaderStyle.Nonclickable, RightToLeftLayout = s.Ar, RightToLeft = s.Ar ? RightToLeft.Yes : RightToLeft.No };
             lv.Columns.Add(s.T("Name", "الاسم"), w * 50 / 100); lv.Columns.Add(s.T("Version", "الإصدار"), w * 18 / 100); lv.Columns.Add(s.T("Publisher", "الناشر"), w * 30 / 100);
-            foreach (var sw in r.Software) lv.Items.Add(new ListViewItem(sw));
+            Action fill = delegate
+            {
+                string q = search.Box.Text.Trim(); lv.BeginUpdate(); lv.Items.Clear();
+                foreach (var sw in r.Software) if (Match(string.Join("\n", sw), q)) lv.Items.Add(new ListViewItem(sw.Select(x => s.Num(x)).ToArray()));
+                lv.EndUpdate();
+                sub.Text = s.Line(s.T(lv.Items.Count + " of " + r.Software.Count + " programs", lv.Items.Count + " من " + r.Software.Count + " برنامج"));
+            };
+            search.Box.TextChanged += delegate { fill(); }; fill();
             lv.HandleCreated += delegate { DarkScroll.DarkNative(lv); };   // dark native scrollbar inside the list (Windows 10 1809+)
-            content.Controls.Add(lv); y += 480;
+            content.Controls.Add(lv); y += 440;
         }
 
         // ---- device page
@@ -596,8 +657,8 @@ namespace SecuLens
                 foreach (var k in keys)
                 {
                     var tf = s.Ar ? TextFormatFlags.Right : TextFormatFlags.Left;
-                    using (var f = Theme.F(9f)) TextRenderer.DrawText(g, k, f, new Rectangle(s.Ar ? w - 220 : 18, yy, 200, 20), Theme.Muted, tf);
-                    using (var f = Theme.F(9f)) TextRenderer.DrawText(g, r.Sys(k), f, new Rectangle(s.Ar ? 18 : 230, yy, w - 250, 20), Theme.Text, tf | TextFormatFlags.EndEllipsis);
+                    using (var f = Theme.F(9f)) TextRenderer.DrawText(g, s.Line(s.D(k)), f, new Rectangle(s.Ar ? w - 220 : 18, yy, 200, 20), Theme.Muted, tf);
+                    using (var f = Theme.F(9f)) TextRenderer.DrawText(g, r.Sys(k) == "True" || r.Sys(k) == "False" ? s.D(r.Sys(k)) : r.Sys(k), f, new Rectangle(s.Ar ? 18 : 230, yy, w - 250, 20), Theme.Text, tf | TextFormatFlags.EndEllipsis);
                     yy += 26;
                 }
             };
@@ -605,20 +666,48 @@ namespace SecuLens
         }
     }
 
+    // ---------------------------------------------------------------- filter button
+    class Chip : Control
+    {
+        public bool On;
+        public Chip()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+            BackColor = Theme.Bg; Font = Theme.F(9f); Cursor = Cursors.Hand;
+        }
+        public void Fit() { Width = TextRenderer.MeasureText(Text, Font).Width + 24; }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics; Theme.Hq(g);
+            using (var p = Theme.Round(new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), Height / 2f - 1))
+            {
+                using (var b = new SolidBrush(On ? Theme.Fill : Theme.Surface)) g.FillPath(b, p);
+                using (var pen = new Pen(On ? Theme.Fill : Theme.Border)) g.DrawPath(pen, p);
+            }
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle, On ? Color.White : Theme.Soft, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+    }
+
     // ---------------------------------------------------------------- one issue, collapsible
     class IssueCard : Control
     {
-        readonly Finding f; readonly Str s; bool open; public event EventHandler Toggled;
+        readonly Finding f; readonly Str s; bool open, copied; Rectangle copyBox; public bool Shown = true; public event EventHandler Toggled;
         const int Collapsed = 66;
         public IssueCard(Finding finding, Str str, int width)
         {
             f = finding; s = str; Width = width; Height = Collapsed; Cursor = Cursors.Hand;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         }
-        protected override void OnClick(EventArgs e)
+        protected override void OnMouseClick(MouseEventArgs e)
         {
-            Toggle();
-            base.OnClick(e);
+            if (open && copyBox.Contains(e.Location)) CopyVerify(); else Toggle();
+            base.OnMouseClick(e);
+        }
+        void CopyVerify()
+        {
+            try { Clipboard.SetText(f.Verify); } catch (System.Runtime.InteropServices.ExternalException) { return; }   // clipboard in use
+            copied = true; Invalidate();
+            var t = new Timer { Interval = 1600 }; t.Tick += delegate { t.Dispose(); copied = false; if (!IsDisposed) Invalidate(); }; t.Start();
         }
         public void Toggle()
         {
@@ -627,14 +716,17 @@ namespace SecuLens
             if (Toggled != null) Toggled(this, EventArgs.Empty);
         }
 
+        string VerifyTitle { get { return s.T("Verify", "التحقق"); } }
+        TextFormatFlags BodyFlags { get { return TextFormatFlags.WordBreak | (s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left); } }
+
         List<Tuple<string, string, Color, bool>> Blocks()
         {
             var b = new List<Tuple<string, string, Color, bool>>();
-            if (f.RootCause.Length > 0) b.Add(Tuple.Create(s.T("Root cause", "السبب الجذري"), Txt.E(f.RootCause), Color.FromArgb(255, 120, 135), true));
-            if (f.Evidence.Count > 0) b.Add(Tuple.Create(s.T("Evidence", "الأدلة"), Txt.E(string.Join("\n", f.Evidence.Take(8).Select(x => "•  " + x))), Theme.Text, false));
-            if (f.Why.Length > 0) b.Add(Tuple.Create(s.T("Why it matters", "لماذا هذا مهم"), Txt.E(f.Why), Theme.Text, false));
-            if (f.Steps.Count > 0) b.Add(Tuple.Create(s.T("How to fix", "طريقة الحل"), Txt.E(string.Join("\n", f.Steps.Select((x, i) => (i + 1) + ".  " + x))), Theme.Text, false));
-            if (f.Verify.Length > 0) b.Add(Tuple.Create(s.T("Verify", "التحقق"), Txt.E(f.Verify), Color.FromArgb(220, 220, 225), false));
+            if (f.RootCause.Length > 0) b.Add(Tuple.Create(s.T("Root cause", "السبب الجذري"), Txt.E(s.D(f.RootCause)), Theme.Text, true));
+            if (f.Evidence.Count > 0) b.Add(Tuple.Create(s.T("Evidence", "الأدلة"), Txt.E(string.Join("\n", f.Evidence.Take(8).Select(x => "•  " + s.D(x)))), Theme.Text, false));
+            if (f.Why.Length > 0) b.Add(Tuple.Create(s.T("Why it matters", "لماذا هذا مهم"), Txt.E(s.D(f.Why)), Theme.Text, false));
+            if (f.Steps.Count > 0) b.Add(Tuple.Create(s.T("How to fix", "طريقة الحل"), Txt.E(string.Join("\n", f.Steps.Select((x, i) => (i + 1) + ".  " + s.D(x)))), Theme.Text, false));
+            if (f.Verify.Length > 0) b.Add(Tuple.Create(VerifyTitle, Txt.E(f.VerifyIsCommand ? f.Verify : s.D(f.Verify)), Theme.Text, false));
             return b;
         }
 
@@ -644,7 +736,7 @@ namespace SecuLens
             using (var g = CreateGraphics())
                 foreach (var b in Blocks())
                 {
-                    using (var f1 = Theme.F(8.5f)) h += 22 + TextRenderer.MeasureText(g, b.Item2, f1, new Size(tw, 2000), TextFormatFlags.WordBreak).Height + 12;
+                    using (var f1 = Theme.F(8.5f)) h += 22 + TextRenderer.MeasureText(g, b.Item2, f1, new Size(tw, 2000), BodyFlags).Height + 12;
                 }
             return h + 8;
         }
@@ -660,23 +752,30 @@ namespace SecuLens
             }
             using (var b = new SolidBrush(col)) g.FillRectangle(b, s.Ar ? Width - 4 : 0, 12, 4, Collapsed - 24);
             var tf = s.Ar ? TextFormatFlags.Right | TextFormatFlags.RightToLeft : TextFormatFlags.Left;
-            string pill = f.Status == "Fail" ? s.T("Fail", "فشل") : f.Status == "Warning" ? s.T("Warning", "تحذير") : f.Status == "Pass" ? s.T("Pass", "سليم") : f.Status;
+            string pill = s.Status(f.Status);
             int px = s.Ar ? Width - 18 - 64 : 18;
             using (var p = Theme.Round(new RectangleF(px, 12, 64, 20), 10)) using (var b = new SolidBrush(col)) g.FillPath(b, p);
             using (var fo = Theme.F(8f, FontStyle.Bold)) TextRenderer.DrawText(g, pill, fo, new Rectangle(px, 12, 64, 20), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-            using (var fo = Theme.F(10.5f, FontStyle.Bold)) TextRenderer.DrawText(g, Txt.E(f.Check), fo, new Rectangle(s.Ar ? 160 : 92, 10, Width - 260, 24), Theme.Text, tf | TextFormatFlags.EndEllipsis);
-            using (var fo = Theme.F(8f)) TextRenderer.DrawText(g, f.Category + "  ·  " + f.Severity, fo, new Rectangle(s.Ar ? 18 : Width - 170, 14, 150, 18), Theme.Muted, s.Ar ? TextFormatFlags.Left : TextFormatFlags.Right);
-            using (var fo = Theme.F(8.5f)) TextRenderer.DrawText(g, Txt.E(f.Detail), fo, new Rectangle(s.Ar ? 40 : 18, 38, Width - 80, 20), Theme.Muted, (s.Ar ? TextFormatFlags.Right : TextFormatFlags.Left) | TextFormatFlags.EndEllipsis);
+            using (var fo = Theme.F(10.5f, FontStyle.Bold)) TextRenderer.DrawText(g, Txt.E(s.D(f.Check)), fo, new Rectangle(s.Ar ? 160 : 92, 10, Width - 260, 24), Theme.Text, tf | TextFormatFlags.EndEllipsis);
+            using (var fo = Theme.F(8f)) TextRenderer.DrawText(g, s.Cat(f.Category) + (f.Severity == "None" ? "" : "  ·  " + s.D(f.Severity)), fo, new Rectangle(s.Ar ? 18 : Width - 170, 14, 150, 18), Theme.Muted, s.Ar ? TextFormatFlags.Left : TextFormatFlags.Right);
+            using (var fo = Theme.F(8.5f)) TextRenderer.DrawText(g, Txt.E(s.D(f.Detail)), fo, new Rectangle(s.Ar ? 62 : 18, 38, Width - 80, 20), Theme.Muted, tf | TextFormatFlags.EndEllipsis);
             using (var fo = Theme.F(9f)) TextRenderer.DrawText(g, open ? "▲" : "▼", fo, new Rectangle(s.Ar ? 14 : Width - 32, 38, 20, 20), Theme.Muted, TextFormatFlags.HorizontalCenter);
             if (!open) return;
             int y = Collapsed + 6, tw = Width - 48;
             foreach (var b in Blocks())
             {
-                using (var fo = Theme.F(8f, FontStyle.Bold)) TextRenderer.DrawText(g, b.Item1.ToUpper(), fo, new Rectangle(24, y, tw, 18), b.Item4 ? Theme.Red : Theme.Muted, tf);
+                using (var fo = Theme.F(8f, FontStyle.Bold)) TextRenderer.DrawText(g, b.Item1.ToUpper(), fo, new Rectangle(24, y, tw, 18), b.Item4 ? Theme.Accent : Theme.Muted, tf);
+                bool cmd = b.Item1 == VerifyTitle && f.VerifyIsCommand;
+                if (cmd)
+                {
+                    copyBox = new Rectangle(s.Ar ? 24 : Width - 24 - 84, y - 4, 84, 24);
+                    using (var p = Theme.Round(copyBox, 8)) { using (var br = new SolidBrush(copied ? Theme.Fill : Theme.Surface2)) g.FillPath(br, p); using (var pen = new Pen(Theme.Border)) g.DrawPath(pen, p); }
+                    using (var fo = Theme.F(8f, FontStyle.Bold)) TextRenderer.DrawText(g, copied ? s.T("Copied", "تم النسخ") : s.T("Copy", "نسخ"), fo, copyBox, copied ? Color.White : Theme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                }
                 y += 22;
-                Size sz; using (var fo = Theme.F(8.5f)) sz = TextRenderer.MeasureText(g, b.Item2, fo, new Size(tw, 2000), TextFormatFlags.WordBreak);
-                if (b.Item4) using (var p = Theme.Round(new RectangleF(18, y - 4, Width - 36, sz.Height + 8), 8)) using (var br = new SolidBrush(Color.FromArgb(30, Theme.Red))) g.FillPath(br, p);
-                using (var fo = Theme.F(8.5f)) TextRenderer.DrawText(g, b.Item2, fo, new Rectangle(24, y, tw, sz.Height), b.Item3, TextFormatFlags.Left | TextFormatFlags.WordBreak);
+                Size sz; using (var fo = Theme.F(8.5f)) sz = TextRenderer.MeasureText(g, b.Item2, fo, new Size(tw, 2000), BodyFlags);
+                if (b.Item4) using (var p = Theme.Round(new RectangleF(18, y - 4, Width - 36, sz.Height + 8), 8)) using (var br = new SolidBrush(Theme.AccentSoft)) g.FillPath(br, p);
+                using (var fo = Theme.F(8.5f)) TextRenderer.DrawText(g, b.Item2, fo, new Rectangle(24, y, tw, sz.Height), b.Item3, cmd ? TextFormatFlags.Left | TextFormatFlags.WordBreak : BodyFlags);
                 y += sz.Height + 12;
             }
         }
@@ -723,7 +822,7 @@ namespace SecuLens
             var th = Thumb(); if (th.IsEmpty) return;
             Theme.Hq(g);
             if (hover || drag) using (var p = Theme.Round(new RectangleF((Width - 8) / 2f, 4, 8, Height - 8), 4)) using (var b = new SolidBrush(Theme.Surface)) g.FillPath(b, p);
-            var col = drag ? Theme.Red : hover ? Theme.RedHover : Theme.Border;
+            var col = drag || hover ? Theme.Accent : Theme.Border;
             using (var p = Theme.Round(new RectangleF(th.X, th.Y, th.Width, th.Height), th.Width / 2f)) using (var b = new SolidBrush(col)) g.FillPath(b, p);
         }
 
@@ -747,6 +846,6 @@ namespace SecuLens
 
         [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
         static extern int SetWindowTheme(IntPtr hwnd, string app, string idList);
-        public static void DarkNative(Control c) { try { SetWindowTheme(c.Handle, "DarkMode_Explorer", null); } catch { } }
+        public static void DarkNative(Control c) { try { SetWindowTheme(c.Handle, Theme.Dark ? "DarkMode_Explorer" : "Explorer", null); } catch { } }
     }
 }
